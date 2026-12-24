@@ -1,3 +1,4 @@
+import { PermissionFlagsBits } from 'discord.js';
 import type { BotCommand } from '../types/command.js';
 import { pingCommand } from './utility/ping.js';
 import { helpCommand } from './utility/help.js';
@@ -49,8 +50,48 @@ import {
   profileCommand,
 } from './utility/config.js';
 
+// Discord-side slash command visibility defaults (hides staff/admin commands from ordinary members!)
+// Server Admins can grant any specific role access inside:
+// Server Settings → Integrations → INFA QT → Manage Commands.
+const ADMIN_ONLY_COMMANDS = new Set([
+  'setup',
+  'config',
+  'setrole',
+  'setchannel',
+  'permissions',
+  'manageperms',
+  'serverlogs',
+  'server-settings',
+  'logs',
+  'automod',
+  'tallow',
+  'prefix',
+]);
+
+const MANAGER_ONLY_COMMANDS = new Set([
+  'scrims',
+  'scrim',
+  'uscrims',
+  'slot',
+  'tournament',
+  'ptmaker',
+  'idp',
+  'regpanel',
+  'ssverify',
+  'verification-setup',
+  'autoreact',
+  'ticket',
+  'vc',
+  'embed',
+  'reminder',
+  'tlock',
+  'tunlock',
+  'tclear',
+  'tclearall',
+]);
+
 export function buildAllCommands(): BotCommand[] {
-  return [
+  const all = [
     setupCommand,
     configCommand,
     setRoleCommand,
@@ -95,4 +136,16 @@ export function buildAllCommands(): BotCommand[] {
     tallowCommand,
     serverSettingsCommand,
   ];
+
+  // Apply Discord native visibility defaults without mutating public commands
+  for (const cmd of all) {
+    const name = cmd.data.name;
+    if (ADMIN_ONLY_COMMANDS.has(name)) {
+      cmd.data.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+    } else if (MANAGER_ONLY_COMMANDS.has(name)) {
+      cmd.data.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
+    }
+  }
+
+  return all;
 }
