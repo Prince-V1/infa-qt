@@ -9,18 +9,18 @@ export const ticketCommand: BotCommand = {
     .addSubcommand((sub) =>
       sub
         .setName('setup')
-        .setDescription('Post a ticket creation panel inside a specific channel')
+        .setDescription('Auto-create public Help & Support category + locked ・ticket channel with panel')
         .addChannelOption((o) =>
           o
             .setName('channel')
-            .setDescription('Channel where the Open Ticket panel will be posted')
+            .setDescription('Optional existing channel to lock & use (leave empty to auto-create ・ticket)')
             .addChannelTypes(ChannelType.GuildText)
-            .setRequired(true)
+            .setRequired(false)
         )
         .addChannelOption((o) =>
           o
             .setName('category')
-            .setDescription('Category where new ticket channels are created')
+            .setDescription('Optional category (defaults to auto-creating public "Help & Support")')
             .addChannelTypes(ChannelType.GuildCategory)
         )
         .addRoleOption((o) => o.setName('staff_role').setDescription('Staff role that can view & manage tickets'))
@@ -71,32 +71,43 @@ export const ticketCommand: BotCommand = {
       );
 
       await interaction.deferReply({ ephemeral: true });
-      const panelChannel = interaction.options.getChannel('channel', true) as TextChannel;
-      const category = interaction.options.getChannel('category');
-      const staffRole = interaction.options.getRole('staff_role');
-      const transcriptCh = interaction.options.getChannel('transcript_channel');
+      try {
+        const panelChannel = (interaction.options.getChannel('channel') as TextChannel | null) ?? null;
+        const category = interaction.options.getChannel('category');
+        const staffRole = interaction.options.getRole('staff_role');
+        const transcriptCh = interaction.options.getChannel('transcript_channel');
 
-      await client.services.tickets.setupPanel({
-        guild: interaction.guild,
-        panelChannel,
-        categoryId: category?.id ?? null,
-        staffRoleId: staffRole?.id ?? null,
-        transcriptChannelId: transcriptCh?.id ?? null,
-        title: interaction.options.getString('title') ?? undefined,
-        description: interaction.options.getString('description') ?? undefined,
-        actorId: interaction.user.id,
-      });
+        const result = await client.services.tickets.setupPanel({
+          guild: interaction.guild,
+          panelChannel,
+          categoryId: category?.id ?? null,
+          staffRoleId: staffRole?.id ?? null,
+          transcriptChannelId: transcriptCh?.id ?? null,
+          title: interaction.options.getString('title') ?? undefined,
+          description: interaction.options.getString('description') ?? undefined,
+          actorId: interaction.user.id,
+        });
 
-      await interaction.editReply({
-        embeds: [
-          EmbedFactory.success(
-            'Ticket System Ready',
-            `Posted ticket panel in <#${panelChannel.id}>.` +
-              (staffRole ? `\nStaff Role: <@&${staffRole.id}>` : '') +
-              (transcriptCh ? `\nTranscripts: <#${transcriptCh.id}>` : '')
-          ),
-        ],
-      });
+        await interaction.editReply({
+          embeds: [
+            EmbedFactory.success(
+              'Ticket System Ready',
+              `Category: <#${result.categoryId}> *(public)*\nLocked Panel Channel: <#${result.panelChannelId}> *(members cannot type — button only)*` +
+                (staffRole ? `\nStaff Role: <@&${staffRole.id}>` : '') +
+                (transcriptCh ? `\nTranscripts: <#${transcriptCh.id}>` : '')
+            ),
+          ],
+        });
+      } catch (err) {
+        await interaction.editReply({
+          embeds: [
+            EmbedFactory.error(
+              'Ticket Setup Failed',
+              err instanceof Error ? err.message : 'Failed to create Help & Support ticket panel.'
+            ),
+          ],
+        });
+      }
       return;
     }
 

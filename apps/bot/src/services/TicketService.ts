@@ -17,7 +17,7 @@ export class TicketService {
 
   public async setupPanel(params: {
     guild: Guild;
-    panelChannel: TextChannel;
+    panelChannel?: TextChannel | null;
     categoryId?: string | null;
     staffRoleId?: string | null;
     transcriptChannelId?: string | null;
@@ -25,10 +25,170 @@ export class TicketService {
     description?: string;
     actorId: string;
   }) {
+    const me = params.guild.members.me ?? (await params.guild.members.fetchMe().catch(() => null));
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      throw new Error('Missing "Manage Channels" permission. Enable it for INFA QT in Server Settings → Roles.');
+    }
+
+    const existingConfig = await this.db.ticketConfig.findUnique({ where: { guildId: params.guild.id } });
     const title = params.title ?? 'Support Tickets';
     const description =
       params.description ??
-      'Need help from staff, scrim support, or dispute resolution? Click **Open Ticket** below to create a private channel.';
+      'Need help from staff, scrim support, or dispute resolution? Click **Open Ticket** below to create a private ticket.';
+
+    const canManageOverwrites =
+      me.permissions.has(PermissionFlagsBits.ManageRoles) ||
+      me.permissions.has(PermissionFlagsBits.Administrator);
+
+    // Step 1: Resolve or auto-create PUBLIC category "Help & Support"
+    let categoryId = params.categoryId ?? existingConfig?.categoryId ?? null;
+    let categoryChannel =
+      categoryId
+        ? (params.guild.channels.cache.get(categoryId) ??
+            (await params.guild.channels.fetch(categoryId).catch(() => null)))
+        : null;
+
+    let createdNewCategory = false;
+    if (!categoryChannel || categoryChannel.type !== ChannelType.GuildCategory) {
+      // Also reuse an existing "Help & Support" category if one already exists
+      const byName = params.guild.channels.cache.find(
+        (c) =>
+          c.type === ChannelType.GuildCategory &&
+          c.name.trim().toLowerCase() === 'help & support'
+      );
+      if (byName) {
+        categoryChannel = byName;
+      } else {
+        categoryChannel = await params.guild.channels.create({
+          name: 'Help & Support',
+          type: ChannelType.GuildCategory,
+          ...(canManageOverwrites
+            ? {
+                permissionOverwrites: [
+                  {
+                    id: params.guild.roles.everyone.id,
+                    allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+                  },
+                  {
+                    id: me.id,
+                    allow: [
+                      PermissionFlagsBits.ViewChannel,
+                      PermissionFlagsBits.SendMessages,
+                      PermissionFlagsBits.EmbedLinks,
+                      PermissionFlagsBits.ManageChannels,
+                      PermissionFlagsBits.ReadMessageHistory,
+                    ],
+                  },
+                ],
+              }
+            : {}),
+          reason: `INFA QT Help & Support ticket category setup by ${params.actorId}`,
+        });
+        createdNewCategory = true;
+      }
+    }
+    categoryId = categoryChannel.id;
+
+    if (createdNewCategory) {
+      await new Promise((r) => setTimeout(r, 900));
+      await params.guild.channels.fetch(categoryId).catch(() => undefined);
+    }
+
+    // Step 2: Locked channel permission overwrites (public view, locked from sending/threads/reactions)
+    const lockedOverwrites = [
+      {
+        id: params.guild.roles.everyone.id,
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+        deny: [
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.SendMessagesInThreads,
+          PermissionFlagsBits.CreatePublicThreads,
+          PermissionFlagsBits.CreatePrivateThreads,
+          PermissionFlagsBits.AddReactions,
+        ],
+      },
+      {
+        id: me.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.AttachFiles,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.ReadMessageHistory,
+        ],
+      },
+      ...(params.staffRoleId && params.guild.roles.cache.has(params.staffRoleId)
+        ? [
+            {
+              id: params.staffRoleId,
+              allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+              deny: [PermissionFlagsBits.SendMessages],
+            },
+          ]
+        : []),
+    ];
+
+    // Step 3: Resolve or auto-create locked ". ticket" (・ticket) channel under "Help & Support"
+    let panelChannel: TextChannel | null = params.panelChannel ?? null;
+    if (!panelChannel && existingConfig?.panelChannelId) {
+      const existingCh =
+        params.guild.channels.cache.get(existingConfig.panelChannelId) ??
+        (await params.guild.channels.fetch(existingConfig.panelChannelId).catch(() => null));
+      if (existingCh && existingCh.type === ChannelType.GuildText) {
+        panelChannel = existingCh as TextChannel;
+      }
+    }
+
+    if (!panelChannel) {
+      const createTicketChannel = async (name: string) => {
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          try {
+            return (await params.guild.channels.create({
+              name,
+              type: ChannelType.GuildText,
+              parent: categoryId!,
+              topic: 'Click Open Ticket below to contact INFA QT staff. This channel is locked.',
+              ...(canManageOverwrites ? { permissionOverwrites: lockedOverwrites } : {}),
+              reason: `INFA QT locked ticket panel channel setup by ${params.actorId}`,
+            })) as TextChannel;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (attempt < 4 && msg.includes('CHANNEL_PARENT_INVALID')) {
+              await new Promise((r) => setTimeout(r, 700 * attempt));
+              continue;
+            }
+            throw err;
+          }
+        }
+        throw new Error('Could not create ticket panel channel under Help & Support.');
+      };
+
+      try {
+        panelChannel = await createTicketChannel('・ticket');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        // Fallback to plain "ticket" if Discord rejects Unicode dot in channel name
+        if (msg.includes('CHANNEL_NAME') || msg.includes('Invalid Form Body')) {
+          panelChannel = await createTicketChannel('ticket');
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      // Move provided/reused channel under Help & Support and lock it
+      if (panelChannel.parentId !== categoryId) {
+        await panelChannel.setParent(categoryId, { lockPermissions: false }).catch(() => undefined);
+      }
+      if (canManageOverwrites) {
+        await panelChannel.permissionOverwrites.set(lockedOverwrites).catch(() => undefined);
+      }
+    }
+
+    // Remove previous panel message if re-running setup cleanly
+    if (existingConfig?.panelMessageId && existingConfig.panelChannelId === panelChannel.id) {
+      await panelChannel.messages.delete(existingConfig.panelMessageId).catch(() => undefined);
+    }
 
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
@@ -38,7 +198,7 @@ export class TicketService {
         .setStyle(ButtonStyle.Success)
     );
 
-    const msg = await params.panelChannel.send({
+    const msg = await panelChannel.send({
       embeds: [EmbedFactory.info(title, description)],
       components: [row],
     });
@@ -46,9 +206,9 @@ export class TicketService {
     const config = await this.db.ticketConfig.upsert({
       where: { guildId: params.guild.id },
       update: {
-        panelChannelId: params.panelChannel.id,
+        panelChannelId: panelChannel.id,
         panelMessageId: msg.id,
-        categoryId: params.categoryId ?? null,
+        categoryId,
         staffRoleId: params.staffRoleId ?? null,
         transcriptChannelId: params.transcriptChannelId ?? null,
         title,
@@ -56,9 +216,9 @@ export class TicketService {
       },
       create: {
         guildId: params.guild.id,
-        panelChannelId: params.panelChannel.id,
+        panelChannelId: panelChannel.id,
         panelMessageId: msg.id,
-        categoryId: params.categoryId ?? null,
+        categoryId,
         staffRoleId: params.staffRoleId ?? null,
         transcriptChannelId: params.transcriptChannelId ?? null,
         title,
@@ -66,7 +226,7 @@ export class TicketService {
       },
     });
 
-    return { config, messageId: msg.id };
+    return { config, messageId: msg.id, categoryId, panelChannelId: panelChannel.id };
   }
 
   public async handleOpenButton(interaction: ButtonInteraction): Promise<void> {
