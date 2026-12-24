@@ -257,25 +257,38 @@ export class MusicService {
       return this.scClientId.value;
     }
     const htmlRes = await fetch('https://soundcloud.com/discover', {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(5_000),
+      headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36' },
+      signal: AbortSignal.timeout(4_000),
     });
     if (!htmlRes.ok) throw new Error(`SoundCloud discover HTTP ${htmlRes.status}`);
     const html = await htmlRes.text();
     const jsUrls = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map(
       (m) => m[1]!
     );
-    for (const u of jsUrls.slice(-6).reverse()) {
-      const jsRes = await fetch(u, { signal: AbortSignal.timeout(5_000) });
-      if (!jsRes.ok) continue;
-      const js = await jsRes.text();
-      const match = js.match(/client_id:"([a-zA-Z0-9]{20,40})"/);
-      if (match?.[1]) {
-        this.scClientId = { value: match[1], expiresAt: Date.now() + SC_CLIENT_ID_TTL_MS };
-        return match[1];
-      }
+    if (jsUrls.length === 0) throw new Error('SoundCloud discover page had no asset scripts.');
+
+    const ac = new AbortController();
+    const timeout = setTimeout(() => ac.abort(), 5_000);
+    try {
+      const candidates = jsUrls.slice(-6).reverse();
+      const found = await Promise.any(
+        candidates.map(async (u) => {
+          const jsRes = await fetch(u, { signal: ac.signal });
+          if (!jsRes.ok) throw new Error(`HTTP ${jsRes.status}`);
+          const js = await jsRes.text();
+          const match = js.match(/client_id[:=]"([a-zA-Z0-9]{20,40})"/);
+          if (!match?.[1]) throw new Error('no client_id');
+          return match[1];
+        })
+      );
+      ac.abort();
+      this.scClientId = { value: found, expiresAt: Date.now() + SC_CLIENT_ID_TTL_MS };
+      return found;
+    } catch {
+      throw new Error(`Could not obtain SoundCloud client_id from ${jsUrls.length} scripts.`);
+    } finally {
+      clearTimeout(timeout);
     }
-    throw new Error('Could not obtain SoundCloud public client_id.');
   }
 
   private async resolveSoundCloudTrack(query: string, requestedById: string): Promise<MusicTrack> {
@@ -392,7 +405,15 @@ export class MusicService {
         const t = Date.now();
         try {
           const tr = await this.resolveAudiusTrack('lofi beats', 'probe');
-          return { ok: true, ms: Date.now() - t, title: tr.title, dur: tr.durationSec };
+          // Verify FFmpeg actually transcodes live audio on Render Linux
+          const ff = this.spawnFfmpegUrlStream(tr.streamUrl!, null, 0);
+          const opusBytes = await new Promise<number>((resolve, reject) => {
+            const timer = setTimeout(() => { ff.kill('SIGKILL'); reject(new Error('ffmpeg timeout 7s')); }, 7_000);
+            ff.stdout.once('data', (c: Buffer) => { clearTimeout(timer); ff.kill('SIGKILL'); resolve(c.length); });
+            ff.once('error', (e) => { clearTimeout(timer); reject(e); });
+            ff.once('close', (code) => { clearTimeout(timer); reject(new Error(`ffmpeg exit ${code}`)); });
+          });
+          return { ok: true, ms: Date.now() - t, title: tr.title, dur: tr.durationSec, opusBytes };
         } catch (err) {
           return { ok: false, ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) };
         }
@@ -674,10 +695,10 @@ export class MusicService {
             () => this.resolveAudiusTrack(trimmed, requestedById),
           ]
         : [
-            // On cloud hosts without YT_COOKIE, SoundCloud avoids YouTube datacenter bot-checks & hangs!
+            // Without YT_COOKIE on cloud hosts, prioritize fast non-blocked sources (SoundCloud -> Audius -> YouTube)
             () => this.resolveSoundCloudTrack(trimmed, requestedById),
-            () => this.resolveYouTubeTrack(trimmed, requestedById),
             () => this.resolveAudiusTrack(trimmed, requestedById),
+            () => this.resolveYouTubeTrack(trimmed, requestedById),
           ];
 
     for (const attempt of order) {
