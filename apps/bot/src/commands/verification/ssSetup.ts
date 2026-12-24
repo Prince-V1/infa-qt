@@ -10,7 +10,7 @@ import {
 export const ssSetupCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('ss-setup')
-    .setDescription('Set up @SS Verify + 3 channels with strict OCR Instagram/YouTube verification')
+    .setDescription('Set up @SS Verify + 3 verification channels for Instagram/YouTube screenshots')
     .addStringOption((o) =>
       o
         .setName('target1')
@@ -66,21 +66,15 @@ export const ssSetupCommand: BotCommand = {
         parsedTargets.length > 0 ? parsedTargets : undefined
       );
 
-      const aiStatus =
-        client.env.GEMINI_API_KEY || client.env.AI_VISION_API_KEY || client.env.OPENAI_API_KEY
-          ? 'Local OCR + AI Vision'
-          : 'Local OCR (free, no AI key required)';
-
       await interaction.editReply({
         embeds: [
           EmbedFactory.success(
             'SS Verification System Ready',
             `Role: <@&${res.roleId}>\n` +
-              `Category: <#${res.categoryId}>\n` +
-              `Engine: **${aiStatus}**\n\n` +
+              `Category: <#${res.categoryId}>\n\n` +
               `• Guide (locked): <#${res.howToVerifyChannelId}>\n` +
               `• Upload SS here: <#${res.verifyHereChannelId}>\n` +
-              `• Team confirmation (only <@&${res.roleId}>): <#${res.confirmedTeamsChannelId}>\n\n` +
+              `• Confirmed teams (public, unlocked for <@&${res.roleId}>): <#${res.confirmedTeamsChannelId}>\n\n` +
               `**Required Accounts (${res.targets.length}):**\n${formatTargetsList(res.targets)}` +
               (res.targets.length === 0
                 ? `\n\nRe-run \`/ss-setup target1:handle1 target2:handle2 ...\` to activate strict checking.`

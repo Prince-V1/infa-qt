@@ -371,10 +371,18 @@ export class SsChannelVerifyService {
       botAllow,
     ];
 
+    // Publicly visible to everyone, locked from typing until member receives @SS Verify
     const confirmedOverwrites: OverwriteResolvable[] = [
       {
         id: guild.roles.everyone.id,
-        deny: [PermissionFlagsBits.ViewChannel],
+        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+        deny: [
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.SendMessagesInThreads,
+          PermissionFlagsBits.CreatePublicThreads,
+          PermissionFlagsBits.CreatePrivateThreads,
+          PermissionFlagsBits.AddReactions,
+        ],
       },
       {
         id: role.id,
@@ -447,6 +455,7 @@ export class SsChannelVerifyService {
     const guideTitles = new Set([
       'How To Verify',
       'How To Verify (Setup Pending)',
+      'Verification Active',
       'Strict OCR Verification Active',
       'Target Accounts Not Set Yet',
       'Verification Paused',
@@ -496,7 +505,7 @@ export class SsChannelVerifyService {
       embeds: [
         requiredCount > 0
           ? EmbedFactory.success(
-              'Strict OCR Verification Active',
+              'Verification Active',
               `Upload **${countLabel}** screenshot(s) proving you follow/subscribe to:\n${targetsBlock}\n\n` +
                 `• Make sure the **@username** and **Following / Subscribed** button are clearly visible.\n` +
                 `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
@@ -1011,7 +1020,7 @@ export class SsChannelVerifyService {
           message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
         if (member && !member.roles.cache.has(cfg.ssVerifyRoleId)) {
           await member.roles
-            .add(cfg.ssVerifyRoleId, 'Completed OCR SS verification for all required accounts')
+            .add(cfg.ssVerifyRoleId, 'Completed SS verification for all required accounts')
             .catch(() => undefined);
         }
         await message
