@@ -67,7 +67,7 @@ export function verifySessionToken(token: string, secret: string): DashboardSess
 }
 
 export async function getSessionFromCookies(): Promise<DashboardSession | null> {
-  const secret = process.env.SESSION_SECRET;
+  const secret = process.env.SESSION_SECRET?.replace(/[\r\n\t]+/g, '').trim();
   if (!secret || secret.length < 32) return null;
 
   const store = await cookies();

@@ -18,15 +18,19 @@ const WebEnvSchema = z.object({
 export type WebEnv = z.infer<typeof WebEnvSchema>;
 
 export function getWebEnv(): WebEnv {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+  const clean = (v: string | undefined) => v?.replace(/[\r\n\t]+/g, '').trim() || undefined;
+  const appUrl = (clean(process.env.NEXT_PUBLIC_APP_URL) || 'http://localhost:3000').replace(/\/+$/, '');
   const parsed = WebEnvSchema.safeParse({
     ...process.env,
+    DATABASE_URL: clean(process.env.DATABASE_URL),
+    DISCORD_CLIENT_ID: clean(process.env.DISCORD_CLIENT_ID),
+    DISCORD_CLIENT_SECRET: clean(process.env.DISCORD_CLIENT_SECRET),
+    SESSION_SECRET: clean(process.env.SESSION_SECRET),
     NEXT_PUBLIC_APP_URL: appUrl,
     DISCORD_REDIRECT_URI:
-      process.env.DISCORD_REDIRECT_URI ||
-      `${appUrl.replace(/\/$/, '')}/api/auth/callback`,
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || undefined,
-    BACKEND_API_URL: process.env.BACKEND_API_URL || undefined,
+      (clean(process.env.DISCORD_REDIRECT_URI) || `${appUrl}/api/auth/callback`).replace(/\/+$/, ''),
+    NEXT_PUBLIC_API_URL: clean(process.env.NEXT_PUBLIC_API_URL),
+    BACKEND_API_URL: clean(process.env.BACKEND_API_URL),
   });
   if (!parsed.success) {
     const details = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
