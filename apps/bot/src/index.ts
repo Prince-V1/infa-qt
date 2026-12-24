@@ -1,3 +1,10 @@
+import { setDefaultResultOrder } from 'node:dns';
+import { setDefaultAutoSelectFamily } from 'node:net';
+
+// Prevent Node 20/22 IPv6 Happy Eyeballs stalls on cloud containers (Render/Docker)
+setDefaultResultOrder('ipv4first');
+setDefaultAutoSelectFamily(false);
+
 import { ensureGuildInitialized, prisma } from '@infa-qt/db';
 import { Events, REST, Routes, type Guild } from 'discord.js';
 import { loadBotEnv, parseOwnerIds } from './config/env.js';

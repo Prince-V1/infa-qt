@@ -355,13 +355,30 @@ export class MusicService {
 
   // ---- Live probe used by /diag/music?probe=1 to test all 3 sources on Render's real IP ----
   public async runLiveProbe(): Promise<unknown> {
-    if (Date.now() - this.lastProbeAt < 15_000 && this.lastProbeResult) {
+    if (Date.now() - this.lastProbeAt < 10_000 && this.lastProbeResult) {
       return this.lastProbeResult;
     }
     this.lastProbeAt = Date.now();
-    const out: Record<string, unknown> = { at: new Date().toISOString() };
+    const mem = process.memoryUsage();
+    const out: Record<string, unknown> = {
+      at: new Date().toISOString(),
+      rssMB: Math.round(mem.rss / 1024 / 1024),
+      heapMB: Math.round(mem.heapUsed / 1024 / 1024),
+      node: process.version,
+    };
 
-    const [scProbe, audiusProbe, ytProbe] = await Promise.all([
+    const [netProbe, scProbe, audiusProbe, ytProbe] = await Promise.all([
+      (async () => {
+        const t = Date.now();
+        try {
+          const r = await fetch('https://1.1.1.1/cdn-cgi/trace', { signal: AbortSignal.timeout(5_000) });
+          const txt = await r.text();
+          const colo = txt.match(/colo=([A-Z]+)/)?.[1] ?? '?';
+          return { ok: r.ok, ms: Date.now() - t, colo };
+        } catch (err) {
+          return { ok: false, ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) };
+        }
+      })(),
       (async () => {
         const t = Date.now();
         try {
@@ -383,15 +400,17 @@ export class MusicService {
       (async () => {
         const t = Date.now();
         try {
-          const ys = await withTimeout(ytSearchFn('kesariya'), 6_000, 'yt-search');
+          const ys = await withTimeout(ytSearchFn('kesariya'), 8_000, 'yt-search');
+          const searchMs = Date.now() - t;
           const first = ys.videos?.[0];
-          if (!first?.url) return { ok: false, ms: Date.now() - t, error: 'no search results' };
-          const info = await this.ytdl.getInfo(first.url, { signal: AbortSignal.timeout(7_000) });
+          if (!first?.url) return { ok: false, searchMs, error: 'no search results' };
+          const t1 = Date.now();
+          const info = await this.ytdl.getInfo(first.url, { signal: AbortSignal.timeout(8_000) });
           const fmt = chooseFormat(info.formats, {
             quality: Quality.HighestAudio,
             filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
           });
-          return { ok: true, ms: Date.now() - t, fmt: `${fmt.itag}:${fmt.container}/${fmt.audioCodec ?? '?'}` };
+          return { ok: true, searchMs, infoMs: Date.now() - t1, fmt: `${fmt.itag}:${fmt.container}/${fmt.audioCodec ?? '?'}` };
         } catch (err) {
           const res: Record<string, unknown> = {
             ok: false,
@@ -412,6 +431,7 @@ export class MusicService {
       })(),
     ]);
 
+    out.network = netProbe;
     out.soundcloud = scProbe;
     out.audius = audiusProbe;
     out.youtube = ytProbe;
