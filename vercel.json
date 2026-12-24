@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "installCommand": "npm ci",
+  "buildCommand": "npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/web run build",
+  "outputDirectory": "apps/web/.next"
+}

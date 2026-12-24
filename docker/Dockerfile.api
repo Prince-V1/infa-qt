@@ -1,0 +1,41 @@
+# INFA QT Express Backend API — Multi-Stage Production Dockerfile (Render / Cloud)
+FROM node:22-slim AS base
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+FROM base AS deps
+COPY package.json package-lock.json* tsconfig.base.json ./
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/db/package.json ./packages/db/
+COPY apps/api/package.json ./apps/api/
+RUN npm ci --workspace=@infa-qt/shared --workspace=@infa-qt/db --workspace=@infa-qt/api --include-workspace-root
+
+FROM deps AS builder
+COPY packages/shared ./packages/shared
+COPY packages/db ./packages/db
+COPY apps/api ./apps/api
+RUN npm --workspace=@infa-qt/db run generate \
+  && npm --workspace=@infa-qt/shared run build \
+  && npm --workspace=@infa-qt/db run build \
+  && npm --workspace=@infa-qt/api run build
+
+FROM base AS runner
+ENV NODE_ENV=production
+RUN groupadd --system --gid 1001 nodejs \
+  && useradd --system --uid 1001 --gid nodejs infaqt
+
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/db/package.json ./packages/db/
+COPY --from=builder /app/packages/db/dist ./packages/db/dist
+COPY --from=builder /app/packages/db/prisma ./packages/db/prisma
+COPY --from=builder /app/apps/api/package.json ./apps/api/
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
+
+RUN chown -R infaqt:nodejs /app
+USER infaqt
+EXPOSE 4000
+CMD ["sh", "-c", "npx prisma migrate deploy --schema=packages/db/prisma/schema.prisma && node apps/api/dist/index.js"]

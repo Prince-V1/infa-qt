@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #09090b;
+  --bg-charcoal: #111113;
+  --bg-surface: #141416;
+  --border-subtle: #242428;
+  --text-primary: #fafafa;
+  --text-muted: #a1a1aa;
+  --accent-emerald: #10b981;
+  --accent-emerald-hover: #059669;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+::selection {
+  background-color: rgba(16, 185, 129, 0.25);
+  color: #fafafa;
+}

@@ -1,0 +1,87 @@
+# Render Blueprint — INFA QT Cloud Deployment
+# Deploys:
+#   1. infa-qt-db   (PostgreSQL database)
+#   2. infa-qt-api  (Express Backend API Web Service)
+#   3. infa-qt-bot  (Persistent Discord.js Background Worker)
+#
+# Deploy Dashboard (apps/web) separately on Vercel using vercel.json.
+
+databases:
+  - name: infa-qt-db
+    databaseName: infa_qt
+    user: infa_qt
+    plan: free
+
+services:
+  - type: web
+    name: infa-qt-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/api run build
+    startCommand: npm run db:migrate && node apps/api/dist/index.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: infa-qt-db
+          property: connectionString
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: DISCORD_CLIENT_SECRET
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: DASHBOARD_URL
+        sync: false # e.g. https://infa-qt.vercel.app
+      - key: ALLOWED_ORIGINS
+        sync: false # e.g. https://infa-qt.vercel.app
+      - key: DISCORD_REDIRECT_URI
+        sync: false # e.g. https://infa-qt.vercel.app/api/auth/callback
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: INTERNAL_API_SECRET
+        generateValue: true
+      - key: BOT_INTERNAL_URL
+        sync: false # Set to internal URL of infa-qt-bot if using private networking (e.g. http://infa-qt-bot:3001)
+      - key: AI_VISION_API_KEY
+        sync: false
+
+  - type: worker
+    name: infa-qt-bot
+    runtime: node
+    plan: starter # Use starter for persistent 24/7 worker on Render (or Railway/VPS with PM2)
+    region: singapore
+    buildCommand: npm install && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/bot run build
+    startCommand: node apps/bot/dist/index.js
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: infa-qt-db
+          property: connectionString
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: AUTO_REGISTER_COMMANDS
+        value: "true"
+      - key: BOT_HEALTH_PORT
+        value: 3001
+      - key: INTERNAL_API_SECRET
+        sync: false # Must match infa-qt-api INTERNAL_API_SECRET
+      - key: OCR_PROVIDER
+        value: tesseract
+      - key: AI_VISION_API_KEY
+        sync: false

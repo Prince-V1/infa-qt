@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" fill="none">
+  <rect width="1200" height="320" fill="#09090B"/>
+  <rect x="24" y="24" width="1152" height="272" rx="16" fill="#111113" stroke="#242428" stroke-width="2"/>
+  <path d="M120 96L176 128V192L120 224L64 192V128L120 96Z" stroke="#10B981" stroke-width="5" fill="#09090B"/>
+  <text x="220" y="156" font-family="Inter, system-ui, sans-serif" font-size="64" font-weight="700" fill="#FAFAFA" letter-spacing="-2">INFA QT</text>
+  <text x="222" y="198" font-family="ui-monospace, monospace" font-size="18" fill="#10B981" letter-spacing="3">BGMI ESPORTS MANAGEMENT SYSTEM</text>
+</svg>

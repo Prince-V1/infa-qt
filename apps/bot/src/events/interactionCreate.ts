@@ -1,0 +1,156 @@
+import { ensureGuildInitialized } from '@infa-qt/db';
+import { InfaError } from '@infa-qt/shared';
+import type { ChatInputCommandInteraction, GuildMember, Interaction } from 'discord.js';
+import type { InfaClient } from '../client/InfaClient.js';
+import { EmbedFactory } from '../embeds/EmbedFactory.js';
+import { handleScrimButton, handleScrimModal } from '../interactions/scrimInteractions.js';
+import {
+  handleUScrimButton,
+  handleUScrimModal,
+  handleUScrimSelect,
+} from '../interactions/uscrimInteractions.js';
+import { handleAutomationButton } from '../interactions/automationInteractions.js';
+
+function extractMemberRoleIds(member: ChatInputCommandInteraction['member']): string[] {
+  if (!member) return [];
+  if (Array.isArray(member.roles)) return member.roles;
+  return [...(member as GuildMember).roles.cache.keys()];
+}
+
+async function replyWithInteractionError(interaction: Interaction, client: InfaClient, err: unknown) {
+  const isKnown = err instanceof InfaError;
+  const title = isKnown ? err.code.replaceAll('_', ' ') : 'Unexpected Error';
+  const message = isKnown
+    ? err.message
+    : 'An internal error occurred while processing this interaction.';
+
+  if (!isKnown) {
+    client.services.logger.error(
+      {
+        err,
+        interactionType: interaction.type,
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+      },
+      'Unhandled interaction error'
+    );
+  }
+
+  if (!interaction.isRepliable()) return;
+
+  const embed = EmbedFactory.error(title, message);
+  if (interaction.deferred || interaction.replied) {
+    await interaction.followUp({ embeds: [embed], ephemeral: true }).catch(() => undefined);
+  } else {
+    await interaction.reply({ embeds: [embed], ephemeral: true }).catch(() => undefined);
+  }
+}
+
+export async function handleInteraction(
+  interaction: Interaction,
+  client: InfaClient
+): Promise<void> {
+  if (interaction.isAutocomplete()) {
+    const command = client.commands.get(interaction.commandName);
+    if (command?.autocomplete) {
+      try {
+        await command.autocomplete(interaction, { client });
+      } catch (err) {
+        client.services.logger.warn({ err, command: interaction.commandName }, 'Autocomplete failed');
+      }
+    }
+    return;
+  }
+
+  if (
+    !interaction.isChatInputCommand() &&
+    !interaction.isButton() &&
+    !interaction.isModalSubmit() &&
+    !interaction.isStringSelectMenu()
+  ) {
+    return;
+  }
+
+  if (!interaction.guildId || !interaction.guild) {
+    if (interaction.isRepliable()) {
+      await interaction.reply({
+        embeds: [EmbedFactory.error('Server Required', 'INFA QT commands must be executed inside a Discord server.')],
+        ephemeral: true,
+      });
+    }
+    return;
+  }
+
+  const scope = interaction.isChatInputCommand()
+    ? interaction.commandName
+    : interaction.customId.split(':')[0] ?? 'component';
+  const rateKey = `${interaction.guildId}:${interaction.user.id}:${scope}`;
+  const dedupeKey = `ix:${interaction.id}`;
+  let releaseDedupe: (() => void) | undefined;
+
+  try {
+    client.services.rateLimiter.consume(rateKey);
+    releaseDedupe = client.services.idempotency.acquire(dedupeKey);
+
+    await ensureGuildInitialized(
+      client.services.db,
+      interaction.guildId,
+      interaction.guild.name,
+      interaction.guild.ownerId
+    );
+
+    if (interaction.isChatInputCommand()) {
+      const command = client.commands.get(interaction.commandName);
+      if (!command) return;
+
+      if (command.requiredAction) {
+        await client.services.permissions.assertCanPerform(
+          {
+            guildId: interaction.guildId,
+            userId: interaction.user.id,
+            roleIds: extractMemberRoleIds(interaction.member),
+            isGuildOwner: interaction.guild.ownerId === interaction.user.id,
+            discordPermissionsBitfield: interaction.memberPermissions?.bitfield,
+          },
+          command.requiredAction
+        );
+      }
+
+      await command.execute(interaction, { client });
+      return;
+    }
+
+    if (interaction.isButton()) {
+      if (interaction.customId.startsWith('scrim:')) {
+        await handleScrimButton(interaction, client);
+      } else if (interaction.customId.startsWith('uscrims:')) {
+        await handleUScrimButton(interaction, client);
+      } else if (
+        interaction.customId.startsWith('ssverify:') ||
+        interaction.customId.startsWith('regpanel:')
+      ) {
+        await handleAutomationButton(interaction, client);
+      }
+      return;
+    }
+
+    if (interaction.isModalSubmit()) {
+      if (interaction.customId.startsWith('scrim_reg_modal:')) {
+        await handleScrimModal(interaction, client);
+      } else if (interaction.customId.startsWith('uscrims_launch_modal:')) {
+        await handleUScrimModal(interaction, client);
+      }
+      return;
+    }
+
+    if (interaction.isStringSelectMenu()) {
+      if (interaction.customId === 'uscrims:select') {
+        await handleUScrimSelect(interaction, client);
+      }
+    }
+  } catch (err) {
+    await replyWithInteractionError(interaction, client, err);
+  } finally {
+    releaseDedupe?.();
+  }
+}

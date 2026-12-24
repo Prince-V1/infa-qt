@@ -1,0 +1,902 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ScrimStatus {
+  DRAFT
+  OPEN
+  PAUSED
+  CLOSED
+  COMPLETED
+  CANCELLED
+}
+
+enum SlotStatus {
+  AVAILABLE
+  RESERVED
+  CONFIRMED
+  LOCKED
+  CANCELLED
+}
+
+enum VerificationPlatform {
+  INSTAGRAM
+  YOUTUBE
+  CUSTOM
+}
+
+enum SocialVerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  MANUAL_REVIEW
+}
+
+enum SlotAuditAction {
+  REGISTERED
+  ALLOCATED
+  ASSIGNED
+  REMOVED
+  MOVED
+  SWAPPED
+  LOCKED
+  UNLOCKED
+  RESERVED
+  RESERVATION_RELEASED
+  WAITLIST_ADDED
+  WAITLIST_PROMOTED
+  WAITLIST_REMOVED
+  STATUS_CHANGED
+  EXPORTED
+}
+
+enum RegistrationStatus {
+  CONFIRMED
+  WAITLISTED
+  CANCELLED
+}
+
+enum TeamMemberRole {
+  IGL
+  ASSAULTER
+  SUPPORT
+  SNIPER
+  SUBSTITUTE
+}
+
+enum TournamentStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ONGOING
+  COMPLETED
+  CANCELLED
+}
+
+enum TeamStatus {
+  CONFIRMED
+  DISQUALIFIED
+  WITHDRAWN
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  COMPLETED
+}
+
+enum ResultSource {
+  MANUAL
+  AI_OCR
+  PT_MAKER
+}
+
+enum VerificationContext {
+  SCRIM
+  TOURNAMENT
+}
+
+enum VerificationStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum IdpContext {
+  SCRIM
+  TOURNAMENT
+  CUSTOM
+}
+
+enum IdpStatus {
+  ACTIVE
+  DELETED
+  FAILED
+}
+
+enum PanelMode {
+  BUTTON
+  REACTION
+}
+
+enum PanelStatus {
+  ACTIVE
+  CLOSED
+}
+
+enum ReportTargetType {
+  PLAYER
+  TEAM
+}
+
+enum ReportStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
+enum ScheduledJobType {
+  SCRIM_OPEN
+  SCRIM_CLOSE
+  SCRIM_REMINDER
+  TOURNAMENT_CLOSE
+  IDP_CLEANUP
+  REMINDER_FIRE
+}
+
+enum ScheduledJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id         String   @id
+  username   String
+  globalName String?
+  avatarUrl  String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  playerProfiles PlayerProfile[]
+  teamMembers    TeamMember[]
+}
+
+model Guild {
+  id        String   @id
+  name      String
+  iconUrl   String?
+  ownerId   String?
+  prefix    String   @default("!")
+  timezone  String   @default("Asia/Kolkata")
+  active    Boolean  @default(true)
+  joinedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  settings                 GuildSettings?
+  serverRoles              ServerRole[]
+  rolePermissions          RolePermission[]
+  commandPermissions       CommandPermission[]
+  teams                    Team[]
+  playerProfiles           PlayerProfile[]
+  scrimConfigs             ScrimConfig[]
+  scrims                   Scrim[]
+  scrimBans                ScrimBan[]
+  slotWaitlists            SlotWaitlist[]
+  slotAuditLogs            SlotAuditLog[]
+  tournaments              Tournament[]
+  scoringPresets           ScoringPreset[]
+  pointsTables             PointsTable[]
+  verifications            ScreenshotVerification[]
+  verificationCampaigns    VerificationCampaign[]
+  verificationSubmissions  VerificationSubmission[]
+  verificationLogs         VerificationLog[]
+  idpDispatches            IdpDispatch[]
+  regPanels                RegistrationPanel[]
+  reports                  Report[]
+  reminders                Reminder[]
+  scheduledJobs            ScheduledJob[]
+  auditLogs                AuditLog[]
+}
+
+model GuildSettings {
+  id                     String   @id @default(cuid())
+  guildId                String   @unique
+  guild                  Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  modLogChannelId        String?
+  scrimLogChannelId      String?
+  idpLogChannelId        String?
+  reportChannelId        String?
+  announcementChannelId  String?
+  verificationChannelId  String?
+  welcomeChannelId       String?
+  welcomeMessage         String?
+  autoRoleId             String?
+  scrimCategoryId        String?
+  tournamentCategoryId   String?
+  adminRoleIds           String[] @default([])
+  managerRoleIds         String[] @default([])
+  moderatorRoleIds       String[] @default([])
+  enabledModules         String[] @default([])
+  automodEnabled         Boolean  @default(false)
+  automodConfig          Json     @default("{}")
+  defaultScoringPresetId String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+}
+
+model ServerRole {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  roleId      String
+  name        String
+  color       Int      @default(0)
+  position    Int      @default(0)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([guildId, roleId])
+  @@index([guildId, position])
+}
+
+model RolePermission {
+  id         String   @id @default(cuid())
+  guildId    String
+  guild      Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  roleId     String
+  permission String
+  grantedBy  String
+  createdAt  DateTime @default(now())
+
+  @@unique([guildId, roleId, permission])
+  @@index([guildId, roleId])
+}
+
+model CommandPermission {
+  id                  String   @id @default(cuid())
+  guildId             String
+  guild               Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  action              String
+  allowedRoleIds      String[] @default([])
+  deniedRoleIds       String[] @default([])
+  requireDiscordPerms Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([guildId, action])
+}
+
+model Team {
+  id             String    @id @default(cuid())
+  guildId        String
+  guild          Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  name           String
+  normalizedName String
+  tag            String?
+  logoUrl        String?
+  iglUserId      String
+  contactInfo    String?
+  verified       Boolean   @default(false)
+  verifiedBy     String?
+  verifiedAt     DateTime?
+  matchesPlayed  Int       @default(0)
+  totalFinishes  Int       @default(0)
+  totalPoints    Float     @default(0)
+  wwcdCount      Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  members ScrimRegistration[] @relation("TeamScrimRegistrations")
+  roster  TeamMember[]
+
+  @@unique([guildId, normalizedName])
+  @@index([guildId, iglUserId])
+}
+
+model TeamMember {
+  id        String         @id @default(cuid())
+  teamId    String
+  team      Team           @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ign       String
+  inGameId  String?
+  role      TeamMemberRole @default(ASSAULTER)
+  verified  Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([teamId, ign])
+  @@index([userId])
+}
+
+model PlayerProfile {
+  id            String    @id @default(cuid())
+  guildId       String
+  guild         Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  ign           String
+  inGameId      String?
+  matchesPlayed Int       @default(0)
+  totalFinishes Int       @default(0)
+  wwcdCount     Int       @default(0)
+  totalPoints   Float     @default(0)
+  verified      Boolean   @default(false)
+  verifiedBy    String?
+  verifiedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([guildId, userId])
+  @@index([guildId, totalPoints])
+}
+
+model ScrimConfig {
+  id                     String   @id @default(cuid())
+  guildId                String
+  guild                  Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  name                   String
+  description            String?
+  registrationChannelIds String[] @default([])
+  slotlistChannelId      String
+  defaultMaxSlots        Int      @default(20)
+  reservedSlotsCount     Int      @default(0)
+  minPlayersPerTeam      Int      @default(4)
+  maxPlayersPerTeam      Int      @default(5)
+  requiredRoleIds        String[] @default([])
+  customRegMessage       String?
+  autoAllocate           Boolean  @default(true)
+  timezone               String   @default("Asia/Kolkata")
+  active                 Boolean  @default(true)
+  createdBy              String
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  scrims Scrim[]
+
+  @@unique([guildId, name])
+  @@index([guildId, active])
+}
+
+model Scrim {
+  id                    String       @id @default(cuid())
+  guildId               String
+  guild                 Guild        @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  configId              String?
+  config                ScrimConfig? @relation(fields: [configId], references: [id], onDelete: SetNull)
+  name                  String
+  timezone              String       @default("Asia/Kolkata")
+  scheduledAt           DateTime
+  regOpensAt            DateTime     @default(now())
+  regClosesAt           DateTime
+  maxSlots              Int
+  reservedSlotsCount    Int          @default(0)
+  minPlayersPerTeam     Int          @default(4)
+  maxPlayersPerTeam     Int          @default(5)
+  requiredRoleId        String?
+  requiredRoleIds       String[]     @default([])
+  registrationChannelId String
+  slotlistChannelId     String
+  slotlistMessageId     String?
+  cancelClaimMessageId  String?
+  matchInfo             String?
+  entryFee              String?
+  status                ScrimStatus  @default(OPEN)
+  reminderSentAt        DateTime?
+  createdBy             String
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  slots         ScrimSlot[]
+  reservations  SlotReservation[]
+  registrations ScrimRegistration[]
+  waitlist      SlotWaitlist[]
+  auditLogs     SlotAuditLog[]
+
+  @@index([guildId, status])
+  @@index([regClosesAt])
+}
+
+model ScrimSlot {
+  id             String             @id @default(cuid())
+  scrimId        String
+  scrim          Scrim              @relation(fields: [scrimId], references: [id], onDelete: Cascade)
+  slotNumber     Int
+  status         SlotStatus         @default(AVAILABLE)
+  isReserved     Boolean            @default(false)
+  isLocked       Boolean            @default(false)
+  lockedBy       String?
+  lockedAt       DateTime?
+  reservedLabel  String?
+  registrationId String?            @unique
+  registration   ScrimRegistration? @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+  updatedAt      DateTime           @updatedAt
+
+  @@unique([scrimId, slotNumber])
+  @@index([scrimId, status])
+}
+
+model SlotWaitlist {
+  id                 String    @id @default(cuid())
+  scrimId            String
+  scrim              Scrim     @relation(fields: [scrimId], references: [id], onDelete: Cascade)
+  guildId            String
+  guild              Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  teamName           String
+  normalizedTeamName String
+  iglDiscordId       String
+  roster             Json      @default("[]")
+  position           Int
+  priority           Boolean   @default(false)
+  notifiedAt         DateTime?
+  createdAt          DateTime  @default(now())
+
+  @@unique([scrimId, normalizedTeamName])
+  @@index([scrimId, priority, position])
+}
+
+model SlotAuditLog {
+  id         String          @id @default(cuid())
+  guildId    String
+  guild      Guild           @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  scrimId    String
+  scrim      Scrim           @relation(fields: [scrimId], references: [id], onDelete: Cascade)
+  slotNumber Int?
+  action     SlotAuditAction
+  actorId    String
+  teamName   String?
+  details    Json?
+  createdAt  DateTime        @default(now())
+
+  @@index([scrimId, createdAt])
+  @@index([guildId, createdAt])
+}
+
+model SlotReservation {
+  id                   String    @id @default(cuid())
+  scrimId              String
+  scrim                Scrim     @relation(fields: [scrimId], references: [id], onDelete: Cascade)
+  slotNumber           Int
+  teamName             String
+  reservedForDiscordId String?
+  reservedBy           String
+  expiresAt            DateTime?
+  createdAt            DateTime  @default(now())
+
+  @@unique([scrimId, slotNumber])
+  @@index([scrimId, reservedForDiscordId])
+}
+
+model ScrimRegistration {
+  id                 String             @id @default(cuid())
+  scrimId            String
+  scrim              Scrim              @relation(fields: [scrimId], references: [id], onDelete: Cascade)
+  guildId            String
+  teamId             String?
+  team               Team?              @relation("TeamScrimRegistrations", fields: [teamId], references: [id], onDelete: SetNull)
+  teamName           String
+  normalizedTeamName String
+  iglDiscordId       String
+  contactInfo        String?
+  roster             Json
+  status             RegistrationStatus @default(CONFIRMED)
+  registeredBy       String
+  cancelledAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  slot ScrimSlot?
+
+  @@index([scrimId, normalizedTeamName, status])
+  @@index([scrimId, iglDiscordId, status])
+}
+
+model ScrimBan {
+  id        String    @id @default(cuid())
+  guildId   String
+  guild     Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  discordId String?
+  teamTag   String?
+  reason    String
+  bannedBy  String
+  expiresAt DateTime?
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([guildId, active])
+  @@index([guildId, discordId])
+}
+
+model ScoringPreset {
+  id               String   @id @default(cuid())
+  guildId          String?
+  guild            Guild?   @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  name             String
+  finishPointValue Float    @default(1)
+  placementPoints  Json
+  tieBreakers      Json
+  isDefault        Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  tournaments  Tournament[]
+  pointsTables PointsTable[]
+}
+
+model Tournament {
+  id                    String           @id @default(cuid())
+  guildId               String
+  guild                 Guild            @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  name                  String
+  description           String?
+  prizePool             String?
+  maxTeams              Int
+  groupCount            Int              @default(1)
+  regClosesAt           DateTime?
+  registrationChannelId String?
+  announcementChannelId String?
+  standingsChannelId    String?
+  scoringPresetId       String?
+  scoringPreset         ScoringPreset?   @relation(fields: [scoringPresetId], references: [id], onDelete: SetNull)
+  customScoringRules    Json?
+  status                TournamentStatus @default(OPEN)
+  createdBy             String
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  groups       TournamentGroup[]
+  teams        TournamentTeam[]
+  matches      TournamentMatch[]
+  pointsTables PointsTable[]
+
+  @@index([guildId, status])
+}
+
+model TournamentGroup {
+  id           String     @id @default(cuid())
+  tournamentId String
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  name         String
+  groupNumber  Int
+  maxTeams     Int
+
+  teams   TournamentTeam[]
+  matches TournamentMatch[]
+
+  @@unique([tournamentId, groupNumber])
+}
+
+model TournamentTeam {
+  id                 String           @id @default(cuid())
+  tournamentId       String
+  tournament         Tournament       @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  groupId            String?
+  group              TournamentGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  slotNumber         Int?
+  teamName           String
+  normalizedTeamName String
+  iglDiscordId       String
+  roster             Json
+  status             TeamStatus       @default(CONFIRMED)
+  registeredBy       String
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  results MatchResult[]
+
+  @@unique([tournamentId, normalizedTeamName])
+  @@unique([tournamentId, iglDiscordId])
+}
+
+model TournamentMatch {
+  id           String           @id @default(cuid())
+  tournamentId String
+  tournament   Tournament       @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  groupId      String?
+  group        TournamentGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  matchNumber  Int
+  mapName      String?
+  scheduledAt  DateTime?
+  status       MatchStatus      @default(SCHEDULED)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  results MatchResult[]
+
+  @@unique([tournamentId, groupId, matchNumber])
+}
+
+model MatchResult {
+  id               String          @id @default(cuid())
+  matchId          String
+  match            TournamentMatch @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  teamId           String
+  team             TournamentTeam  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  placement        Int
+  finishes         Int
+  placementPoints  Float
+  finishPoints     Float
+  totalPoints      Float
+  adjustmentPoints Float           @default(0)
+  adjustmentReason String?
+  verifiedBy       String?
+  source           ResultSource    @default(MANUAL)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([matchId, teamId])
+}
+
+model PointsTable {
+  id                 String         @id @default(cuid())
+  guildId            String
+  guild              Guild          @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  tournamentId       String?
+  tournament         Tournament?    @relation(fields: [tournamentId], references: [id], onDelete: SetNull)
+  title              String
+  scoringPresetId    String?
+  scoringPreset      ScoringPreset? @relation(fields: [scoringPresetId], references: [id], onDelete: SetNull)
+  customScoringRules Json?
+  publishedChannelId String?
+  publishedMessageId String?
+  createdBy          String
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  entries PointsTableEntry[]
+
+  @@index([guildId, createdAt])
+}
+
+model PointsTableEntry {
+  id                   String      @id @default(cuid())
+  pointsTableId        String
+  pointsTable          PointsTable @relation(fields: [pointsTableId], references: [id], onDelete: Cascade)
+  teamName             String
+  normalizedTeamName   String
+  matchScores          Json        @default("[]")
+  totalPlacementPoints Float       @default(0)
+  totalFinishPoints    Float       @default(0)
+  adjustmentPoints     Float       @default(0)
+  totalPoints          Float       @default(0)
+  wwcdCount            Int         @default(0)
+  bestMatchPoints      Float       @default(0)
+  latestPlacement      Int?
+  rank                 Int         @default(0)
+  updatedAt            DateTime    @updatedAt
+
+  @@unique([pointsTableId, normalizedTeamName])
+  @@index([pointsTableId, rank])
+}
+
+model ScreenshotVerification {
+  id              String              @id @default(cuid())
+  guildId         String
+  guild           Guild               @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  contextType     VerificationContext
+  contextId       String
+  matchId         String?
+  submittedBy     String
+  imageUrl        String
+  imageSha256     String?
+  provider        String
+  extractedRows   Json
+  anomalies       Json
+  confidenceScore Float
+  status          VerificationStatus  @default(PENDING_REVIEW)
+  reviewedBy      String?
+  reviewNotes     String?
+  reviewedAt      DateTime?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([guildId, status])
+  @@index([guildId, imageSha256])
+}
+
+model IdpDispatch {
+  id             String     @id @default(cuid())
+  guildId        String
+  guild          Guild      @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  contextType    IdpContext
+  contextId      String?
+  channelId      String
+  messageId      String
+  allowedRoleIds String[]   @default([])
+  dispatchedBy   String
+  expiresAt      DateTime
+  deletedAt      DateTime?
+  status         IdpStatus  @default(ACTIVE)
+  createdAt      DateTime   @default(now())
+
+  @@index([status, expiresAt])
+  @@index([guildId])
+}
+
+model RegistrationPanel {
+  id                   String      @id @default(cuid())
+  guildId              String
+  guild                Guild       @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  title                String
+  description          String
+  mode                 PanelMode   @default(BUTTON)
+  emoji                String?
+  maxEntries           Int
+  allowedRoleIds       String[]    @default([])
+  autoRoleId           String?
+  customConfirmMessage String?
+  channelId            String
+  messageId            String?
+  linkedScrimId        String?
+  linkedTournamentId   String?
+  status               PanelStatus @default(ACTIVE)
+  createdBy            String
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  entries RegistrationPanelEntry[]
+
+  @@index([guildId, status])
+}
+
+model RegistrationPanelEntry {
+  id        String            @id @default(cuid())
+  panelId   String
+  panel     RegistrationPanel @relation(fields: [panelId], references: [id], onDelete: Cascade)
+  userId    String
+  teamName  String?
+  metadata  Json?
+  createdAt DateTime          @default(now())
+
+  @@unique([panelId, userId])
+}
+
+model Report {
+  id             String           @id @default(cuid())
+  guildId        String
+  guild          Guild            @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  reportCode     String           @unique
+  reporterId     String
+  targetType     ReportTargetType
+  targetRef      String
+  reason         String
+  evidenceUrls   String[]         @default([])
+  status         ReportStatus     @default(OPEN)
+  assignedModId  String?
+  resolutionNote String?
+  history        Json             @default("[]")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([guildId, status])
+}
+
+model Reminder {
+  id              String    @id @default(cuid())
+  guildId         String
+  guild           Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  channelId       String
+  createdBy       String
+  message         String
+  remindAt        DateTime
+  intervalMinutes Int?
+  active          Boolean   @default(true)
+  lastTriggeredAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([active, remindAt])
+}
+
+model ScheduledJob {
+  id        String             @id @default(cuid())
+  guildId   String
+  guild     Guild              @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  jobType   ScheduledJobType
+  targetId  String
+  runAt     DateTime
+  payload   Json?
+  status    ScheduledJobStatus @default(PENDING)
+  attempts  Int                @default(0)
+  lastError String?
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  @@index([status, runAt])
+  @@index([targetId, jobType])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  guildId   String
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  actorId   String
+  action    String
+  module    String
+  targetId  String?
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([guildId, createdAt])
+  @@index([guildId, module])
+}
+
+model VerificationCampaign {
+  id            String               @id @default(cuid())
+  guildId       String
+  guild         Guild                @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  name          String
+  platform      VerificationPlatform
+  targetAccount String
+  requirements  String?
+  rewardRoleId  String
+  channelId     String?
+  minConfidence Float                @default(60)
+  active        Boolean              @default(true)
+  createdBy     String
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  submissions VerificationSubmission[]
+  logs        VerificationLog[]
+
+  @@index([guildId, active])
+}
+
+model VerificationSubmission {
+  id                 String                   @id @default(cuid())
+  guildId            String
+  guild              Guild                    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  campaignId         String
+  campaign           VerificationCampaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId             String
+  imageUrl           String
+  imageSha256        String
+  perceptualHash     String
+  ocrText            String?
+  aiAnalysis         Json?
+  checks             Json
+  suspiciousScore    Float                    @default(0)
+  similarityMatchId  String?
+  similarityDistance Int?
+  status             SocialVerificationStatus @default(PENDING)
+  reviewerId         String?
+  reviewNote         String?
+  roleAssigned       Boolean                  @default(false)
+  roleError          String?
+  reviewedAt         DateTime?
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+
+  logs VerificationLog[]
+
+  @@index([guildId, status])
+  @@index([campaignId, userId])
+  @@index([guildId, imageSha256])
+  @@index([guildId, perceptualHash])
+}
+
+model VerificationLog {
+  id           String                  @id @default(cuid())
+  guildId      String
+  guild        Guild                   @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  submissionId String?
+  submission   VerificationSubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+  campaignId   String?
+  campaign     VerificationCampaign?   @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  actorId      String
+  action       String
+  metadata     Json?
+  createdAt    DateTime                @default(now())
+
+  @@index([guildId, createdAt])
+}

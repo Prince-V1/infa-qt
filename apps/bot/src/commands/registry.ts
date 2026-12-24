@@ -1,0 +1,78 @@
+import type { BotCommand } from '../types/command.js';
+import { pingCommand } from './utility/ping.js';
+import { helpCommand } from './utility/help.js';
+import { setupCommand } from './utility/setup.js';
+import { statsCommand } from './utility/stats.js';
+import { inviteCommand } from './utility/invite.js';
+import { serverinfoCommand } from './utility/serverinfo.js';
+import { botinfoCommand } from './utility/botinfo.js';
+import { scrimsCommand } from './scrims/scrims.js';
+import { scrimAliasCommand } from './scrims/scrimAlias.js';
+import { uscrimsCommand } from './scrims/uscrims.js';
+import { tournamentCommand } from './tournament/tournament.js';
+import { ssverifyCommand } from './automation/ssverify.js';
+import { ptmakerCommand } from './automation/ptmaker.js';
+import { idpCommand } from './automation/idp.js';
+import { regpanelCommand } from './automation/regpanel.js';
+import { reportCommand } from './reports/report.js';
+import { teamCommand } from './teams/team.js';
+import { playerCommand } from './teams/player.js';
+import { managepermsCommand } from './utility/manageperms.js';
+import { automodCommand } from './moderation/automod.js';
+import { embedCommand } from './utility/embed.js';
+import { reminderCommand } from './utility/reminder.js';
+import { prefixCommand } from './utility/prefix.js';
+import { logsCommand } from './utility/logs.js';
+import { serverSettingsCommand } from './utility/serverSettings.js';
+import { slotCommand } from './slots/slot.js';
+import {
+  verifyCommand,
+  verificationStatusCommand,
+  verificationSetupCommand,
+} from './verification/verify.js';
+import { permissionsCommand } from './utility/permissions.js';
+import {
+  configCommand,
+  setRoleCommand,
+  setChannelCommand,
+  profileCommand,
+} from './utility/config.js';
+
+export function buildAllCommands(): BotCommand[] {
+  return [
+    setupCommand,
+    configCommand,
+    setRoleCommand,
+    setChannelCommand,
+    permissionsCommand,
+    helpCommand,
+    pingCommand,
+    statsCommand,
+    inviteCommand,
+    serverinfoCommand,
+    botinfoCommand,
+    profileCommand,
+    scrimsCommand,
+    scrimAliasCommand,
+    uscrimsCommand,
+    slotCommand,
+    tournamentCommand,
+    verifyCommand,
+    verificationStatusCommand,
+    verificationSetupCommand,
+    ssverifyCommand,
+    ptmakerCommand,
+    idpCommand,
+    regpanelCommand,
+    reportCommand,
+    teamCommand,
+    playerCommand,
+    managepermsCommand,
+    automodCommand,
+    embedCommand,
+    reminderCommand,
+    prefixCommand,
+    logsCommand,
+    serverSettingsCommand,
+  ];
+}

@@ -1,0 +1,28 @@
+{
+  "name": "infa-qt",
+  "version": "2.0.0",
+  "private": true,
+  "description": "INFA QT — Advanced Discord Esports Management & Automation Platform for BGMI",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/bot run build && npm --workspace=@infa-qt/api run build && npm --workspace=@infa-qt/web run build",
+    "test": "npm --workspace=@infa-qt/shared run test && npm --workspace=@infa-qt/db run test && npm --workspace=@infa-qt/bot run test && npm --workspace=@infa-qt/api run test && npm --workspace=@infa-qt/web run test",
+    "typecheck": "npm --workspace=@infa-qt/shared run typecheck && npm --workspace=@infa-qt/db run typecheck && npm --workspace=@infa-qt/bot run typecheck && npm --workspace=@infa-qt/api run typecheck && npm --workspace=@infa-qt/web run typecheck",
+    "db:generate": "npm --workspace=@infa-qt/db run generate",
+    "db:migrate": "npm --workspace=@infa-qt/db run migrate:deploy",
+    "db:migrate:dev": "npm --workspace=@infa-qt/db run migrate:dev",
+    "db:seed": "npm --workspace=@infa-qt/db run seed",
+    "bot:dev": "npm --workspace=@infa-qt/bot run dev",
+    "bot:start": "npm --workspace=@infa-qt/bot run start",
+    "bot:register": "npm --workspace=@infa-qt/bot run register-commands",
+    "api:dev": "npm --workspace=@infa-qt/api run dev",
+    "api:start": "npm --workspace=@infa-qt/api run start",
+    "web:dev": "npm --workspace=@infa-qt/web run dev"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
