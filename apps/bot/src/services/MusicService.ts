@@ -19,9 +19,11 @@ import {
 } from '@discordjs/voice';
 import {
   chooseFormat,
+  Client,
   Quality,
   SearchType,
   Ytdl,
+  YtdlError,
   type VideoFormat,
   type VideoInfo,
 } from '@distube/ytdl-core';
@@ -148,13 +150,87 @@ export class MusicService {
   private lastGlobalError: string | null = null;
   private lastUpdatedAt: string | null = null;
 
+  private lastProbeAt = 0;
+  private lastProbeResult: unknown = null;
+
   constructor(options?: { ytCookie?: string }) {
-    this.ytCookieConfigured = Boolean(options?.ytCookie?.trim());
+    const cookie = options?.ytCookie?.trim();
+    this.ytCookieConfigured = Boolean(cookie);
+    // Avoid spawning BotGuard child worker on Render Free (0.1 vCPU) when no cookie is provided;
+    // VisionOS needs no player.js solve or PO token for fast direct WebM/Opus streams.
     this.ytdl = new Ytdl({
-      timeoutMs: 12_000,
-      ...(options?.ytCookie?.trim() ? { cookie: options.ytCookie.trim() } : {}),
+      timeoutMs: 10_000,
+      clients: cookie
+        ? [Client.VisionOS, Client.WebEmbedded, Client.Tv]
+        : [Client.VisionOS, Client.WebEmbedded, Client.Tv],
+      getPoToken: async () => '',
+      ...(cookie ? { cookie } : {}),
     });
     this.ffmpegPath = resolveFfmpegPath();
+  }
+
+  public async runLiveProbe(): Promise<unknown> {
+    if (Date.now() - this.lastProbeAt < 20_000 && this.lastProbeResult) {
+      return this.lastProbeResult;
+    }
+    this.lastProbeAt = Date.now();
+    const out: Record<string, unknown> = { at: new Date().toISOString() };
+    try {
+      const t0 = Date.now();
+      const ys = await withTimeout(ytSearchFn('kesariya'), 8_000, 'yt-search');
+      const v = ys.videos?.[0];
+      out.searchMs = Date.now() - t0;
+      out.searchTitle = v?.title ?? null;
+      if (!v?.url) {
+        out.result = 'no-search-results';
+        this.lastProbeResult = out;
+        return out;
+      }
+
+      const t1 = Date.now();
+      const info = await withTimeout(this.ytdl.getInfo(v.url), 15_000, 'getInfo');
+      out.getInfoMs = Date.now() - t1;
+      const fmt = chooseFormat(info.formats, {
+        quality: Quality.HighestAudio,
+        filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
+      });
+      out.format = `${fmt.itag}:${fmt.container}/${fmt.audioCodec ?? '?'}@${fmt.audioBitrate ?? '?'}k (${fmt.client})`;
+
+      const t2 = Date.now();
+      const s = this.ytdl.download(info, { format: fmt });
+      const firstBytes = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          s.destroy();
+          reject(new Error('first-chunk timeout 8s'));
+        }, 8_000);
+        s.once('data', (c: Buffer) => {
+          clearTimeout(timer);
+          s.destroy();
+          resolve(c.length);
+        });
+        s.once('error', (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+      });
+      out.firstChunkMs = Date.now() - t2;
+      out.firstBytes = firstBytes;
+      out.result = 'ok';
+    } catch (err) {
+      out.result = 'fail';
+      out.error = err instanceof Error ? err.message : String(err);
+      if (YtdlError.is(err)) {
+        out.code = err.code;
+        out.attempts = err.attempts.map((a) => ({
+          client: a.client,
+          step: a.step,
+          code: a.code,
+          reason: a.reason.slice(0, 120),
+        }));
+      }
+    }
+    this.lastProbeResult = out;
+    return out;
   }
 
   public getStatusSnapshot(): MusicStatusSnapshot {
@@ -451,7 +527,7 @@ export class MusicService {
       if (cached) return cached;
     }
 
-    const info = await withTimeout(this.ytdl.getInfo(url), 12_000, 'YouTube stream lookup');
+    const info = await withTimeout(this.ytdl.getInfo(url), 10_000, 'YouTube stream lookup');
     const format = chooseFormat(info.formats, {
       quality: Quality.HighestAudio,
       filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
@@ -650,8 +726,10 @@ export class MusicService {
         forceRefreshInfo: retried,
       });
     } catch (err) {
-      // Retry once with fresh info if cached stream URL expired or transiently glitched
-      if (!retried) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Do NOT double-wait on hard timeouts or YouTube bot-checks
+      const noRetry = /timed out|bot|sign in|403|blocked/i.test(msg);
+      if (!retried && !noRetry) {
         return this.playTrack(guild, state, track, startTimeMs, true);
       }
       throw err;

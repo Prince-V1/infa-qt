@@ -89,7 +89,13 @@ export function startBotHealthServer(
       }
 
       if (method === 'GET' && url.pathname === '/diag/music') {
-        sendJson(res, 200, client.services.music.getStatusSnapshot());
+        const snapshot = client.services.music.getStatusSnapshot();
+        if (url.searchParams.get('probe') === '1') {
+          const probe = await client.services.music.runLiveProbe();
+          sendJson(res, 200, { ...snapshot, probe });
+          return;
+        }
+        sendJson(res, 200, snapshot);
         return;
       }
 
