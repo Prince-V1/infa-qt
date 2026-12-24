@@ -25,23 +25,30 @@ export const serverlogsCommand: BotCommand = {
 
     if (sub === 'setup') {
       await interaction.deferReply({ ephemeral: true });
-      const { categoryId, channels } = await client.services.serverLogs.setupPrivateLogSuite(
-        interaction.guild,
-        interaction.user.id
-      );
+      try {
+        const { categoryId, channels } = await client.services.serverLogs.setupPrivateLogSuite(
+          interaction.guild,
+          interaction.user.id
+        );
 
-      const embed = EmbedFactory.success(
-        'Private Server Logs Ready',
-        `Created private category <#${categoryId}> (hidden from \`@everyone\`):\n\n` +
-          `• Messages (edit/delete): <#${channels.messageLogChannelId}>\n` +
-          `• Roles (who added/removed): <#${channels.roleLogChannelId}>\n` +
-          `• Channels (create/edit/delete): <#${channels.channelLogChannelId}>\n` +
-          `• Voice (join/switch/leave + stay time): <#${channels.voiceLogChannelId}>\n` +
-          `• Members (join/leave/kick): <#${channels.memberLogChannelId}>\n` +
-          `• Security Alerts (rapid deletes/bots): <#${channels.securityLogChannelId}>\n\n` +
-          `*Tip: Grant the bot **View Audit Log** permission so role & channel logs always show who performed each action.*`
-      );
-      await interaction.editReply({ embeds: [embed] });
+        const embed = EmbedFactory.success(
+          'Private Server Logs Ready',
+          `Created private category <#${categoryId}>:\n\n` +
+            `• Messages (edit/delete): <#${channels.messageLogChannelId}>\n` +
+            `• Roles (who added/removed): <#${channels.roleLogChannelId}>\n` +
+            `• Channels (create/edit/delete): <#${channels.channelLogChannelId}>\n` +
+            `• Voice (join/switch/leave + stay time): <#${channels.voiceLogChannelId}>\n` +
+            `• Members (join/leave/kick): <#${channels.memberLogChannelId}>\n` +
+            `• Security Alerts (rapid deletes/bots): <#${channels.securityLogChannelId}>\n\n` +
+            `*Tip: Grant **Manage Channels**, **Manage Roles**, and **View Audit Log** so the category stays hidden from \`@everyone\` and logs show who made every change.*`
+        );
+        await interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to create server log channels.';
+        await interaction.editReply({
+          embeds: [EmbedFactory.error('Server Logs Setup Failed', msg)],
+        });
+      }
       return;
     }
 

@@ -29,7 +29,7 @@ export class AutoReactionService {
       map.set(r.targetUserId, r.emoji);
     }
     const entry = {
-      expiresAt: Date.now() + 30_000,
+      expiresAt: Date.now() + 5 * 60_000,
       ownerEnabled: settings?.ownerAutoReactEnabled ?? true,
       map,
     };

@@ -124,7 +124,7 @@ export class ServerLogService {
       memberLogChannelId: s?.memberLogChannelId ?? null,
       securityLogChannelId: s?.securityLogChannelId ?? null,
     };
-    this.settingsCache.set(guildId, { expiresAt: Date.now() + 30_000, data });
+    this.settingsCache.set(guildId, { expiresAt: Date.now() + 5 * 60_000, data });
     return data;
   }
 
@@ -132,6 +132,11 @@ export class ServerLogService {
     categoryId: string;
     channels: Record<LogChannelKey, string>;
   }> {
+    const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      throw new Error('Missing "Manage Channels" permission. Enable it for INFA QT in Server Settings → Roles.');
+    }
+
     const settings = await this.db.guildSettings.findUnique({ where: { guildId: guild.id } });
     const allowRoleIds = Array.from(
       new Set([
@@ -140,31 +145,30 @@ export class ServerLogService {
       ])
     ).filter((id) => guild.roles.cache.has(id));
 
-    const overwrites = [
-      {
-        id: guild.roles.everyone.id,
-        deny: [PermissionFlagsBits.ViewChannel],
-      },
-      ...(guild.members.me
-        ? [
-            {
-              id: guild.members.me.id,
-              allow: [
-                PermissionFlagsBits.ViewChannel,
-                PermissionFlagsBits.SendMessages,
-                PermissionFlagsBits.EmbedLinks,
-                PermissionFlagsBits.ManageChannels,
-                PermissionFlagsBits.ReadMessageHistory,
-              ],
-            },
-          ]
-        : []),
-      ...allowRoleIds.map((roleId) => ({
-        id: roleId,
-        allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
-        deny: [PermissionFlagsBits.SendMessages],
-      })),
-    ];
+    const canManageOverwrites = me.permissions.has(PermissionFlagsBits.ManageRoles) || me.permissions.has(PermissionFlagsBits.Administrator);
+    const overwrites = canManageOverwrites
+      ? [
+          {
+            id: guild.roles.everyone.id,
+            deny: [PermissionFlagsBits.ViewChannel],
+          },
+          {
+            id: me.id,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.EmbedLinks,
+              PermissionFlagsBits.ManageChannels,
+              PermissionFlagsBits.ReadMessageHistory,
+            ],
+          },
+          ...allowRoleIds.map((roleId) => ({
+            id: roleId,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
+            deny: [PermissionFlagsBits.SendMessages],
+          })),
+        ]
+      : undefined;
 
     // Reuse existing category if still present
     let category =
@@ -173,7 +177,7 @@ export class ServerLogService {
       category = await guild.channels.create({
         name: 'INFA QT — SERVER LOGS',
         type: ChannelType.GuildCategory,
-        permissionOverwrites: overwrites,
+        ...(overwrites ? { permissionOverwrites: overwrites } : {}),
         reason: `INFA QT private server logs setup by ${actorId}`,
       });
     }
@@ -187,26 +191,27 @@ export class ServerLogService {
       { key: 'securityLogChannelId', name: 'security-logs', topic: 'Security alerts, mass actions, and permission denials' },
     ];
 
-    const created: Record<string, string> = {};
-    for (const spec of specs) {
-      const existingId = settings?.[spec.key];
-      const existingCh = existingId ? guild.channels.cache.get(existingId) : null;
-      if (existingCh) {
-        created[spec.key] = existingCh.id;
-        continue;
-      }
-      const ch = await guild.channels.create({
-        name: spec.name,
-        type: ChannelType.GuildText,
-        parent: category.id,
-        topic: spec.topic,
-        permissionOverwrites: overwrites,
-        reason: `INFA QT private server logs setup by ${actorId}`,
-      });
-      created[spec.key] = ch.id;
-    }
+    // Create all 6 log channels in parallel for blazing-fast setup
+    const results = await Promise.all(
+      specs.map(async (spec) => {
+        const existingId = settings?.[spec.key];
+        const existingCh = existingId ? guild.channels.cache.get(existingId) : null;
+        if (existingCh && existingCh.type === ChannelType.GuildText) {
+          return [spec.key, existingCh.id] as const;
+        }
+        const ch = await guild.channels.create({
+          name: spec.name,
+          type: ChannelType.GuildText,
+          parent: category!.id,
+          topic: spec.topic,
+          ...(overwrites ? { permissionOverwrites: overwrites } : {}),
+          reason: `INFA QT private server logs setup by ${actorId}`,
+        });
+        return [spec.key, ch.id] as const;
+      })
+    );
 
-    const channels = created as Record<LogChannelKey, string>;
+    const channels = Object.fromEntries(results) as Record<LogChannelKey, string>;
     await this.db.guildSettings.upsert({
       where: { guildId: guild.id },
       update: {

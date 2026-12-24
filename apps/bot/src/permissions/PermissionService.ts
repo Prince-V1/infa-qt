@@ -17,10 +17,57 @@ export interface PermissionCheckSubject {
 }
 
 export class PermissionService {
+  private readonly guildCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      settings: Awaited<ReturnType<PrismaClient['guildSettings']['findUnique']>>;
+      overrides: Map<string, Awaited<ReturnType<PrismaClient['commandPermission']['findUnique']>>>;
+      roleGrants: Map<string, Set<string>>;
+    }
+  >();
+
   constructor(
     private readonly db: PrismaClient,
     private readonly botOwnerIds: Set<string> = new Set()
   ) {}
+
+  public invalidateCache(guildId: string): void {
+    this.guildCache.delete(guildId);
+  }
+
+  private async loadGuildPerms(guildId: string) {
+    const cached = this.guildCache.get(guildId);
+    if (cached && cached.expiresAt > Date.now()) return cached;
+
+    const [settings, cmdOverrides, grants] = await Promise.all([
+      this.db.guildSettings.findUnique({ where: { guildId } }),
+      this.db.commandPermission.findMany({ where: { guildId } }),
+      this.db.rolePermission.findMany({ where: { guildId }, select: { roleId: true, permission: true } }),
+    ]);
+
+    const overrides = new Map<string, (typeof cmdOverrides)[number]>();
+    for (const o of cmdOverrides) overrides.set(o.action, o);
+
+    const roleGrants = new Map<string, Set<string>>();
+    for (const g of grants) {
+      let set = roleGrants.get(g.roleId);
+      if (!set) {
+        set = new Set();
+        roleGrants.set(g.roleId, set);
+      }
+      set.add(g.permission);
+    }
+
+    const entry = {
+      expiresAt: Date.now() + 2 * 60_000,
+      settings,
+      overrides,
+      roleGrants,
+    };
+    this.guildCache.set(guildId, entry);
+    return entry;
+  }
 
   public isBotOwner(userId: string): boolean {
     return this.botOwnerIds.has(userId);
@@ -47,23 +94,10 @@ export class PermissionService {
       return true;
     }
 
-    // 3. Load guild settings, granular RolePermission grants, and CommandPermission overrides
-    const [settings, override, roleGrants] = await Promise.all([
-      this.db.guildSettings.findUnique({ where: { guildId: subject.guildId } }),
-      this.db.commandPermission.findUnique({
-        where: { guildId_action: { guildId: subject.guildId, action } },
-      }),
-      subject.roleIds.length > 0
-        ? this.db.rolePermission.findMany({
-            where: {
-              guildId: subject.guildId,
-              roleId: { in: subject.roleIds },
-              permission: action,
-            },
-            select: { roleId: true },
-          })
-        : Promise.resolve([]),
-    ]);
+    // 3. Cached guild RBAC snapshot (avoids 3 remote DB queries per slash command)
+    const { settings, overrides, roleGrants } = await this.loadGuildPerms(subject.guildId);
+    const override = overrides.get(action) ?? null;
+    const hasRoleGrant = subject.roleIds.some((rid) => roleGrants.get(rid)?.has(action));
 
     const userRoles = new Set(subject.roleIds);
 
@@ -78,7 +112,7 @@ export class PermissionService {
     }
 
     // Granular RolePermission table grant (matched strictly by Discord Role ID)
-    if (roleGrants.length > 0) {
+    if (hasRoleGrant) {
       return true;
     }
 
@@ -150,6 +184,7 @@ export class PermissionService {
         });
       }
     });
+    this.invalidateCache(guildId);
     return uniquePerms;
   }
 
