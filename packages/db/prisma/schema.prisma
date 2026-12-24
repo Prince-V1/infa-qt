@@ -249,6 +249,7 @@ model GuildSettings {
   verifyHereChannelId     String?
   confirmedTeamsChannelId String?
   ssVerifyTargets         Json     @default("[]")
+  ssVerifyRequiredCount   Int      @default(4)
   ownerAutoReactEnabled   Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
@@ -1007,6 +1008,5 @@ model SsVerifyProgress {
   createdAt      DateTime @default(now())
 
   @@unique([guildId, imageSha256])
-  @@unique([guildId, userId, matchedTarget])
   @@index([guildId, userId])
 }

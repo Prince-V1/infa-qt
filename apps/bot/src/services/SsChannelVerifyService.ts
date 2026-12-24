@@ -28,6 +28,7 @@ export interface SsChannelConfigCache {
   verifyHereChannelId: string | null;
   confirmedTeamsChannelId: string | null;
   targets: SsVerifyTarget[];
+  requiredCount: number;
 }
 
 export interface SsAiVisionResult {
@@ -209,12 +210,19 @@ export class SsChannelVerifyService {
     if (hit && hit.expiresAt > Date.now()) return hit;
 
     const s = await this.db.guildSettings.findUnique({ where: { guildId } }).catch(() => null);
+    const targets = parseStoredTargets(s?.ssVerifyTargets);
+    const defaultCount = targets.length === 1 ? 4 : Math.max(targets.length, 4);
+    const requiredCount =
+      typeof s?.ssVerifyRequiredCount === 'number' && s.ssVerifyRequiredCount >= 1
+        ? s.ssVerifyRequiredCount
+        : defaultCount;
     const data: SsChannelConfigCache = {
       expiresAt: Date.now() + 5 * 60_000,
       ssVerifyRoleId: s?.ssVerifyRoleId ?? null,
       verifyHereChannelId: s?.verifyHereChannelId ?? null,
       confirmedTeamsChannelId: s?.confirmedTeamsChannelId ?? null,
-      targets: parseStoredTargets(s?.ssVerifyTargets),
+      targets,
+      requiredCount,
     };
     this.cache.set(guildId, data);
     return data;
@@ -266,7 +274,8 @@ export class SsChannelVerifyService {
   public async setup(
     guild: Guild,
     actorId: string,
-    newTargets?: SsVerifyTarget[]
+    newTargets?: SsVerifyTarget[],
+    explicitRequiredCount?: number
   ): Promise<{
     roleId: string;
     categoryId: string;
@@ -274,6 +283,7 @@ export class SsChannelVerifyService {
     verifyHereChannelId: string;
     confirmedTeamsChannelId: string;
     targets: SsVerifyTarget[];
+    requiredCount: number;
   }> {
     const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
     if (
@@ -288,6 +298,19 @@ export class SsChannelVerifyService {
       newTargets && newTargets.length > 0
         ? newTargets
         : parseStoredTargets(settings?.ssVerifyTargets);
+
+    const requiredCount =
+      explicitRequiredCount !== undefined
+        ? Math.max(1, Math.min(10, explicitRequiredCount))
+        : newTargets && newTargets.length > 0
+          ? newTargets.length === 1
+            ? 4
+            : newTargets.length
+          : effectiveTargets.length === 1
+            ? (settings?.ssVerifyRequiredCount && settings.ssVerifyRequiredCount >= 1
+                ? settings.ssVerifyRequiredCount
+                : 4)
+            : effectiveTargets.length;
 
     // 1. Create or reuse "SS Verify" role
     let role: Role | null = null;
@@ -423,7 +446,6 @@ export class SsChannelVerifyService {
       );
     };
 
-    const requiredCount = effectiveTargets.length;
     const howToCh = await getOrCreate(
       settings?.howToVerifyChannelId,
       'how・to・verify',
@@ -484,31 +506,48 @@ export class SsChannelVerifyService {
       )
       .catch(() => undefined);
 
+    const singleMultiMode = effectiveTargets.length === 1 && requiredCount > 1;
+    const singleHandle = singleMultiMode ? `\`@${effectiveTargets[0]!.target}\`` : '';
+    const singlePlatform =
+      singleMultiMode && effectiveTargets[0]!.platform === 'YOUTUBE' ? 'YouTube' : 'Instagram';
+
     await howToCh.send({
       embeds: [
         EmbedFactory.info(
-          requiredCount > 0
-            ? `How To Verify (${requiredCount} Account${requiredCount === 1 ? '' : 's'})`
-            : 'How To Verify',
-          requiredCount > 0
-            ? `1. Follow / subscribe to these accounts:\n${targetsBlock}\n\n` +
-                `2. Open <#${verifyHereCh.id}> and upload **clear screenshots** showing the **username** and **Following / Subscribed** button.\n` +
-                `3. Wrong pages, unfollowed screenshots, or duplicates are **automatically rejected**.\n` +
-                `4. Once all **${requiredCount}/${requiredCount}** pass, INFA QT gives you <@&${role.id}>!\n` +
-                `5. <#${confirmedCh.id}> unlocks — post your **team name** there to get ✅.`
-            : 'Screenshot verification is currently being set up by server staff. Please check back shortly.'
+          effectiveTargets.length === 0
+            ? 'How To Verify'
+            : singleMultiMode
+              ? `How To Verify (${requiredCount} Screenshots)`
+              : `How To Verify (${requiredCount} Account${requiredCount === 1 ? '' : 's'})`,
+          effectiveTargets.length === 0
+            ? 'Screenshot verification is currently being set up by server staff. Please check back shortly.'
+            : singleMultiMode
+              ? `1. Follow/subscribe to ${singlePlatform} **${singleHandle}** from **${requiredCount} different accounts**.\n\n` +
+                  `2. Open <#${verifyHereCh.id}> and upload all **${requiredCount} screenshots** showing the **username** and **Following / Subscribed** button.\n` +
+                  `3. Wrong pages, unfollowed screenshots, or duplicates are **automatically rejected**.\n` +
+                  `4. Once all **${requiredCount}/${requiredCount}** pass, INFA QT gives you <@&${role.id}>!\n` +
+                  `5. <#${confirmedCh.id}> unlocks for you — post your **team name** there to get ✅.`
+              : `1. Follow / subscribe to these accounts:\n${targetsBlock}\n\n` +
+                  `2. Open <#${verifyHereCh.id}> and upload **clear screenshots** showing the **username** and **Following / Subscribed** button.\n` +
+                  `3. Wrong pages, unfollowed screenshots, or duplicates are **automatically rejected**.\n` +
+                  `4. Once all **${requiredCount}/${requiredCount}** pass, INFA QT gives you <@&${role.id}>!\n` +
+                  `5. <#${confirmedCh.id}> unlocks for you — post your **team name** there to get ✅.`
         ),
       ],
     });
 
     await verifyHereCh.send({
       embeds: [
-        requiredCount > 0
+        effectiveTargets.length > 0
           ? EmbedFactory.success(
               'Verification Active',
-              `Upload **${countLabel}** screenshot(s) proving you follow/subscribe to:\n${targetsBlock}\n\n` +
-                `• Make sure the **@username** and **Following / Subscribed** button are clearly visible.\n` +
-                `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
+              singleMultiMode
+                ? `Upload **${countLabel} screenshots from different accounts** proving you follow/subscribe to ${singlePlatform} **${singleHandle}**.\n\n` +
+                    `• Make sure the **@username** and **Following / Subscribed** button are clearly visible.\n` +
+                    `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
+                : `Upload **${countLabel}** screenshot(s) proving you follow/subscribe to:\n${targetsBlock}\n\n` +
+                    `• Make sure the **@username** and **Following / Subscribed** button are clearly visible.\n` +
+                    `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
             )
           : EmbedFactory.warning(
               'Verification Paused',
@@ -525,6 +564,7 @@ export class SsChannelVerifyService {
         howToVerifyChannelId: howToCh.id,
         verifyHereChannelId: verifyHereCh.id,
         confirmedTeamsChannelId: confirmedCh.id,
+        ssVerifyRequiredCount: requiredCount > 0 ? requiredCount : 4,
         ...(newTargets && newTargets.length > 0
           ? { ssVerifyTargets: newTargets as unknown as Prisma.InputJsonValue }
           : {}),
@@ -537,6 +577,7 @@ export class SsChannelVerifyService {
         verifyHereChannelId: verifyHereCh.id,
         confirmedTeamsChannelId: confirmedCh.id,
         ssVerifyTargets: effectiveTargets as unknown as Prisma.InputJsonValue,
+        ssVerifyRequiredCount: requiredCount > 0 ? requiredCount : 4,
       },
     });
     this.invalidateCache(guild.id);
@@ -551,6 +592,7 @@ export class SsChannelVerifyService {
       verifyHereChannelId: verifyHereCh.id,
       confirmedTeamsChannelId: confirmedCh.id,
       targets: effectiveTargets,
+      requiredCount,
     };
   }
 
@@ -658,12 +700,22 @@ export class SsChannelVerifyService {
     imageBuffer: Buffer;
     targets: SsVerifyTarget[];
     messageId: string;
+    requiredCount?: number;
   }): Promise<{
     result: SsVerifyEvaluationOutput;
     verifiedKeys: Set<string>;
+    verifiedCount: number;
+    requiredCount: number;
     remaining: SsVerifyTarget[];
     complete: boolean;
   }> {
+    const requiredCount =
+      params.requiredCount !== undefined && params.requiredCount >= 1
+        ? params.requiredCount
+        : params.targets.length === 1
+          ? 4
+          : params.targets.length;
+    const multiSameTarget = params.targets.length === 1 && requiredCount > 1;
     const MAX_BYTES = 10 * 1024 * 1024;
     if (params.targets.length === 0) {
       return {
@@ -673,6 +725,8 @@ export class SsChannelVerifyService {
             'Verification accounts are still being configured by server staff. Please try again shortly.',
         },
         verifiedKeys: new Set<string>(),
+        verifiedCount: 0,
+        requiredCount,
         remaining: [],
         complete: false,
       };
@@ -686,10 +740,15 @@ export class SsChannelVerifyService {
       const verifiedKeys = new Set(
         verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
       );
+      const count = multiSameTarget ? verifiedRows.length : verifiedKeys.size;
       return {
         result: { status: 'REJECTED', reason: 'Image must be non-empty and under 10 MB.' },
         verifiedKeys,
-        remaining: params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
+        verifiedCount: count,
+        requiredCount,
+        remaining: multiSameTarget
+          ? params.targets
+          : params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
         complete: false,
       };
     }
@@ -709,10 +768,15 @@ export class SsChannelVerifyService {
       const verifiedKeys = new Set(
         verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
       );
+      const count = multiSameTarget ? verifiedRows.length : verifiedKeys.size;
       return {
         result: { status: 'REJECTED', reason: 'Could not read that file as a valid image screenshot.' },
         verifiedKeys,
-        remaining: params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
+        verifiedCount: count,
+        requiredCount,
+        remaining: multiSameTarget
+          ? params.targets
+          : params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
         complete: false,
       };
     }
@@ -729,7 +793,7 @@ export class SsChannelVerifyService {
       }),
       this.db.ssVerifyProgress.findMany({
         where: { guildId: params.guildId, perceptualHash: { not: null } },
-        select: { perceptualHash: true },
+        select: { perceptualHash: true, userId: true },
         orderBy: { createdAt: 'desc' },
         take: 250,
       }),
@@ -738,36 +802,50 @@ export class SsChannelVerifyService {
     const verifiedKeys = new Set(
       verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
     );
-    const remaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
+    const verifiedCount = multiSameTarget ? verifiedRows.length : verifiedKeys.size;
+    const remaining = multiSameTarget
+      ? params.targets
+      : params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
 
     if (exactMatch) {
       return {
         result: {
           status: 'DUPLICATE',
-          reason: 'This exact screenshot was already submitted. Please upload your own fresh screenshot.',
+          reason: 'This exact screenshot was already submitted. Please upload a fresh screenshot from a different account.',
         },
         verifiedKeys,
+        verifiedCount,
+        requiredCount,
         remaining,
         complete: false,
       };
     }
 
-    // 3. Perceptual near-duplicate dHash check (catches re-saved / slightly cropped copies)
+    // 3. Perceptual near-duplicate check
+    // For 1-target x 4-accounts mode, different phones viewing the same profile page share layout,
+    // so only flag exact layout match (dist === 0) across users or very close copies (dist <= 2) by the same user.
     for (const prev of priorHashes) {
-      if (prev.perceptualHash && hammingDistanceHex(perceptualHash, prev.perceptualHash) <= 6) {
+      if (!prev.perceptualHash) continue;
+      const dist = hammingDistanceHex(perceptualHash, prev.perceptualHash);
+      const isNearDup = multiSameTarget
+        ? dist === 0 || (prev.userId === params.userId && dist <= 2)
+        : dist <= 6;
+      if (isNearDup) {
         return {
           result: {
             status: 'DUPLICATE',
-            reason: 'This screenshot looks nearly identical to one already submitted (crop/re-save detected).',
+            reason: 'This screenshot looks too similar to one already submitted. Upload screenshots from different accounts.',
           },
           verifiedKeys,
+          verifiedCount,
+          requiredCount,
           remaining,
           complete: false,
         };
       }
     }
 
-    // 4. Local OCR extraction (free, serialized)
+    // 4. Local text extraction (free, serialized)
     let ocrText = '';
     let ocrConfidence = 0;
     try {
@@ -779,7 +857,7 @@ export class SsChannelVerifyService {
       ocrConfidence = 0;
     }
 
-    // 5. Evaluate OCR against all configured targets
+    // 5. Evaluate against all configured targets
     let bestUnverified: SsVerifyTarget | null = null;
     let alreadyMatched: SsVerifyTarget | null = null;
     let sawTargetWithoutFollow = false;
@@ -805,7 +883,7 @@ export class SsChannelVerifyService {
 
       if (passes) {
         const key = normalizeTargetKey(target);
-        if (verifiedKeys.has(key)) {
+        if (!multiSameTarget && verifiedKeys.has(key)) {
           alreadyMatched = target;
         } else {
           bestUnverified = target;
@@ -821,7 +899,7 @@ export class SsChannelVerifyService {
       }
     }
 
-    // 6. Optional AI Vision fallback when OCR couldn't verify (only runs if GEMINI_API_KEY / OPENAI_API_KEY is set)
+    // 6. Optional AI fallback when configured
     if (!bestUnverified && !alreadyMatched && remaining.length > 0 && (this.geminiApiKey || this.openaiApiKey)) {
       const aiCheck = await this.runOptionalAiVisionForTargets(params.imageBuffer, remaining);
       if (aiCheck && aiCheck.matchedIndex !== null) {
@@ -842,7 +920,10 @@ export class SsChannelVerifyService {
         },
       });
       verifiedKeys.add(key);
-      const nextRemaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
+      const nextCount = multiSameTarget ? verifiedRows.length + 1 : verifiedKeys.size;
+      const nextRemaining = multiSameTarget
+        ? params.targets
+        : params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
       return {
         result: {
           status: 'MATCHED',
@@ -851,8 +932,10 @@ export class SsChannelVerifyService {
           reason: `Verified ${bestUnverified.platform === 'YOUTUBE' ? 'YouTube' : 'Instagram'} follow/subscribe for \`@${bestUnverified.target}\`.`,
         },
         verifiedKeys,
+        verifiedCount: nextCount,
+        requiredCount,
         remaining: nextRemaining,
-        complete: nextRemaining.length === 0,
+        complete: multiSameTarget ? nextCount >= requiredCount : nextRemaining.length === 0,
       };
     }
 
@@ -864,8 +947,10 @@ export class SsChannelVerifyService {
           reason: `You already verified \`@${alreadyMatched.target}\`. Upload a screenshot for one of your remaining accounts.`,
         },
         verifiedKeys,
+        verifiedCount,
+        requiredCount,
         remaining,
-        complete: remaining.length === 0,
+        complete: !multiSameTarget && remaining.length === 0,
       };
     }
 
@@ -876,6 +961,8 @@ export class SsChannelVerifyService {
           reason: 'Found the account name, but **"Following"** / **"Subscribed"** was NOT visible. Follow/subscribe first and take a full screenshot.',
         },
         verifiedKeys,
+        verifiedCount,
+        requiredCount,
         remaining,
         complete: false,
       };
@@ -885,9 +972,11 @@ export class SsChannelVerifyService {
       return {
         result: {
           status: 'REJECTED',
-          reason: 'This looks like a **wrong account** screenshot. Make sure it matches one of the required handles clearly.',
+          reason: 'This looks like a **wrong account** screenshot. Make sure it matches the required handle clearly.',
         },
         verifiedKeys,
+        verifiedCount,
+        requiredCount,
         remaining,
         complete: false,
       };
@@ -896,9 +985,11 @@ export class SsChannelVerifyService {
     return {
       result: {
         status: 'REJECTED',
-        reason: 'Could not verify this screenshot against any required account. Upload a clear, uncropped screenshot showing the **@username** and **Following / Subscribed** status.',
+        reason: 'Could not verify this screenshot against the required account. Upload a clear, uncropped screenshot showing the **@username** and **Following / Subscribed** status.',
       },
       verifiedKeys,
+      verifiedCount,
+      requiredCount,
       remaining,
       complete: false,
     };
@@ -961,6 +1052,7 @@ export class SsChannelVerifyService {
         })
       );
 
+      const multiSameTarget = cfg.targets.length === 1 && cfg.requiredCount > 1;
       for (const { att, buf } of downloads) {
         if (!buf) {
           errors.push(`Could not download \`${att.name ?? 'image'}\`.`);
@@ -971,10 +1063,11 @@ export class SsChannelVerifyService {
           userId: message.author.id,
           imageBuffer: buf,
           targets: cfg.targets,
+          requiredCount: cfg.requiredCount,
           messageId: message.id,
         });
         latestRemaining = out.remaining;
-        verifiedCount = cfg.targets.length - out.remaining.length;
+        verifiedCount = out.verifiedCount;
         isComplete = out.complete;
 
         if (out.result.status === 'MATCHED' && out.result.matchedTarget) {
@@ -992,13 +1085,18 @@ export class SsChannelVerifyService {
         }
       };
 
+      const neededCount = Math.max(0, cfg.requiredCount - verifiedCount);
+      const remainingText = multiSameTarget
+        ? neededCount > 0
+          ? `\n\n**Still needed:** **${neededCount}** more screenshot(s) from different accounts following \`@${cfg.targets[0]!.target}\`.`
+          : ''
+        : latestRemaining.length > 0
+          ? `\n\n**Still needed:**\n${formatTargetsList(latestRemaining)}`
+          : '';
+
       if (acceptedNames.length === 0) {
         await clearPending();
         await message.react('❌').catch(() => undefined);
-        const remainingText =
-          latestRemaining.length > 0
-            ? `\n\n**Still needed:**\n${formatTargetsList(latestRemaining)}`
-            : '';
         const errReply = await message
           .reply({
             embeds: [
@@ -1027,7 +1125,7 @@ export class SsChannelVerifyService {
           .reply({
             embeds: [
               EmbedFactory.success(
-                `Verification Complete (${cfg.targets.length}/${cfg.targets.length})`,
+                `Verification Complete (${cfg.requiredCount}/${cfg.requiredCount})`,
                 `Verified: ${acceptedNames.join(', ')}\nYou received the <@&${cfg.ssVerifyRoleId}> role!\n` +
                   `Now open <#${cfg.confirmedTeamsChannelId}> and write your **team name** — INFA QT will confirm it with ✅.`
               ),
@@ -1040,8 +1138,8 @@ export class SsChannelVerifyService {
           .reply({
             embeds: [
               EmbedFactory.info(
-                `Progress: ${verifiedCount}/${cfg.targets.length}`,
-                `Accepted: ${acceptedNames.join(', ')}${note}\n\n**Remaining account(s):**\n${formatTargetsList(latestRemaining)}`
+                `Progress: ${verifiedCount}/${cfg.requiredCount}`,
+                `Accepted: ${acceptedNames.join(', ')}${note}${remainingText}`
               ),
             ],
           })

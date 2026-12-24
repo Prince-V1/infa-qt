@@ -34,6 +34,14 @@ export const ssSetupCommand: BotCommand = {
         .setName('target4')
         .setDescription('Account 4 handle (optional, prefix yt: for YouTube)')
         .setRequired(false)
+    )
+    .addIntegerOption((o) =>
+      o
+        .setName('count')
+        .setDescription('Total screenshots required (defaults to 4 when 1 account is set)')
+        .setMinValue(1)
+        .setMaxValue(10)
+        .setRequired(false)
     ),
   requiredAction: 'SERVER_SETUP',
 
@@ -60,11 +68,18 @@ export const ssSetupCommand: BotCommand = {
         parsedTargets.push(parsed);
       }
 
+      const explicitCount = interaction.options.getInteger('count') ?? undefined;
       const res = await client.services.ssChannelVerify.setup(
         interaction.guild,
         interaction.user.id,
-        parsedTargets.length > 0 ? parsedTargets : undefined
+        parsedTargets.length > 0 ? parsedTargets : undefined,
+        explicitCount
       );
+
+      const modeLine =
+        res.targets.length === 1 && res.requiredCount > 1
+          ? `Required: **${res.requiredCount} screenshots from different accounts** following \`@${res.targets[0]!.target}\``
+          : `Required Accounts (${res.requiredCount}):\n${formatTargetsList(res.targets)}`;
 
       await interaction.editReply({
         embeds: [
@@ -75,9 +90,9 @@ export const ssSetupCommand: BotCommand = {
               `• Guide (locked): <#${res.howToVerifyChannelId}>\n` +
               `• Upload SS here: <#${res.verifyHereChannelId}>\n` +
               `• Confirmed teams (public, unlocked for <@&${res.roleId}>): <#${res.confirmedTeamsChannelId}>\n\n` +
-              `**Required Accounts (${res.targets.length}):**\n${formatTargetsList(res.targets)}` +
+              `**${modeLine}**` +
               (res.targets.length === 0
-                ? `\n\nRe-run \`/ss-setup target1:handle1 target2:handle2 ...\` to activate strict checking.`
+                ? `\n\nRe-run \`/ss-setup target1:handle1\` (defaults to **4 screenshots from different accounts**) or pass \`target1..target4\`.`
                 : `\n\nWrong accounts, unfollowed pages, and duplicates are automatically rejected.`)
           ),
         ],

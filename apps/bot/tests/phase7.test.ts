@@ -245,4 +245,63 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(validYt.complete).toBe(true);
     expect(validYt.remaining.length).toBe(0);
   });
+
+  it('supports 1 Instagram account x 4 screenshots from different accounts (multiSameTarget mode)', async () => {
+    let fakeText = 'instagram squad_org followers 12k posts 40 Following Message';
+    const svc = new SsChannelVerifyService(ctx.prisma, {
+      extractor: { extractText: async () => ({ text: fakeText, confidence: 90 }) },
+    });
+
+    const singleTarget = [parseTargetInput('@squad_org')!];
+    const u2 = '710000000000000088';
+
+    const makeUnique = async (seed: number) => {
+      const buf = Buffer.alloc(64 * 64 * 3);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          const idx = (y * 64 + x) * 3;
+          const stripe = ((x >> (seed + 1)) ^ (y >> ((seed % 3) + 1))) & 1;
+          buf[idx] = stripe ? 245 : 15 + seed * 10;
+          buf[idx + 1] = ((x * (seed + 2)) ^ (y * 3)) & 255;
+          buf[idx + 2] = seed % 2 === 0 ? y * 3 : 255 - x * 3;
+        }
+      }
+      return sharp(buf, { raw: { width: 64, height: 64, channels: 3 } }).png().toBuffer();
+    };
+
+    const s1 = await makeUnique(0);
+    const s2 = await makeUnique(1);
+    const s3 = await makeUnique(2);
+    const s4 = await makeUnique(3);
+
+    // 1/4
+    const r1 = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s1, targets: singleTarget, messageId: 's1' });
+    expect(r1.result.status).toBe('MATCHED');
+    expect(r1.verifiedCount).toBe(1);
+    expect(r1.requiredCount).toBe(4);
+    expect(r1.complete).toBe(false);
+
+    // Exact duplicate rejected
+    const dup = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s1, targets: singleTarget, messageId: 's1b' });
+    expect(dup.result.status).toBe('DUPLICATE');
+
+    // Unfollowed rejected
+    fakeText = 'instagram squad_org followers 12k posts 40 Follow Message';
+    const unfol = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s2, targets: singleTarget, messageId: 's2bad' });
+    expect(unfol.result.status).toBe('REJECTED');
+
+    // 2/4, 3/4, 4/4 -> COMPLETE!
+    fakeText = 'instagram squad_org followers 12k posts 40 Following Message';
+    const r2 = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s2, targets: singleTarget, messageId: 's2' });
+    expect(r2.verifiedCount).toBe(2);
+    expect(r2.complete).toBe(false);
+
+    const r3 = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s3, targets: singleTarget, messageId: 's3' });
+    expect(r3.verifiedCount).toBe(3);
+    expect(r3.complete).toBe(false);
+
+    const r4 = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s4, targets: singleTarget, messageId: 's4' });
+    expect(r4.verifiedCount).toBe(4);
+    expect(r4.complete).toBe(true);
+  });
 });
