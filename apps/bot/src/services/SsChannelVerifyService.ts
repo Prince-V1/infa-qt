@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   ChannelType,
   PermissionFlagsBits,
@@ -9,22 +8,151 @@ import {
   type Role,
   type TextChannel,
 } from 'discord.js';
-import type { PrismaClient } from '@infa-qt/db';
+import type { Prisma, PrismaClient } from '@infa-qt/db';
+import { evaluateSocialVerification, hammingDistanceHex } from '@infa-qt/shared';
+import sharp from 'sharp';
+import { createWorker } from 'tesseract.js';
 import { EmbedFactory } from '../embeds/EmbedFactory.js';
+import { computeImageHashes, type SocialOcrExtractor } from './SocialVerificationService.js';
 
-export const REQUIRED_SS_COUNT = 4;
+export type SsTargetPlatform = 'INSTAGRAM' | 'YOUTUBE';
+
+export interface SsVerifyTarget {
+  platform: SsTargetPlatform;
+  target: string; // handle/username without leading @
+}
 
 export interface SsChannelConfigCache {
   expiresAt: number;
   ssVerifyRoleId: string | null;
   verifyHereChannelId: string | null;
   confirmedTeamsChannelId: string | null;
+  targets: SsVerifyTarget[];
+}
+
+export interface SsAiVisionResult {
+  approved: boolean;
+  confidence: number;
+  summary: string;
+}
+
+export interface SsVerifyEvaluationOutput {
+  status: 'MATCHED' | 'ALREADY_VERIFIED_TARGET' | 'DUPLICATE' | 'NO_TARGETS' | 'REJECTED';
+  matchedTarget?: SsVerifyTarget;
+  matchedKey?: string;
+  reason: string;
+}
+
+export function normalizeTargetKey(t: SsVerifyTarget): string {
+  const clean = t.target.toLowerCase().replace(/^@/, '').replace(/\s+/g, ' ').trim();
+  return `${t.platform.toLowerCase()}:${clean}`;
+}
+
+export function parseTargetInput(raw: string): SsVerifyTarget | null {
+  let trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let platform: SsTargetPlatform = 'INSTAGRAM';
+  if (/^yt:/i.test(trimmed)) {
+    platform = 'YOUTUBE';
+    trimmed = trimmed.slice(3).trim();
+  } else if (/^ig:/i.test(trimmed) || /^insta:/i.test(trimmed)) {
+    platform = 'INSTAGRAM';
+    trimmed = trimmed.replace(/^(ig|insta):/i, '').trim();
+  } else if (/youtube\.com|youtu\.be/i.test(trimmed)) {
+    platform = 'YOUTUBE';
+    const match = trimmed.match(/youtube\.com\/(?:@|c\/|channel\/|user\/)?([^/?#\s]+)/i);
+    if (match?.[1]) trimmed = match[1];
+  } else if (/instagram\.com/i.test(trimmed)) {
+    platform = 'INSTAGRAM';
+    const match = trimmed.match(/instagram\.com\/([^/?#\s]+)/i);
+    if (match?.[1]) trimmed = match[1];
+  }
+
+  trimmed = trimmed.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  if (trimmed.length < 2) return null;
+  return { platform, target: trimmed };
+}
+
+export function parseStoredTargets(raw: unknown): SsVerifyTarget[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SsVerifyTarget[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as { platform?: unknown; target?: unknown };
+    const platform: SsTargetPlatform = obj.platform === 'YOUTUBE' ? 'YOUTUBE' : 'INSTAGRAM';
+    const target = typeof obj.target === 'string' ? obj.target.replace(/^@+/, '').trim() : '';
+    if (target.length < 2) continue;
+    const parsed: SsVerifyTarget = { platform, target };
+    const key = normalizeTargetKey(parsed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(parsed);
+  }
+  return out;
+}
+
+export function formatTargetsList(targets: SsVerifyTarget[]): string {
+  if (targets.length === 0) return '*No target accounts configured yet.*';
+  return targets
+    .map((t, i) => {
+      const icon = t.platform === 'YOUTUBE' ? 'YouTube' : 'Instagram';
+      return `${i + 1}. **${icon}** — \`@${t.target}\``;
+    })
+    .join('\n');
+}
+
+/**
+ * Serialized memory-safe Tesseract OCR extractor for Render Free (512 MB RAM).
+ * Only processes one image at a time and caps resolution to 1000px wide.
+ */
+class SerializedTesseractExtractor implements SocialOcrExtractor {
+  private chain: Promise<unknown> = Promise.resolve();
+
+  public extractText(imageBuffer: Buffer): Promise<{ text: string; confidence: number }> {
+    const task = this.chain.then(async () => {
+      const preprocessed = await sharp(imageBuffer)
+        .resize({ width: 1000, withoutEnlargement: true })
+        .grayscale()
+        .normalize()
+        .png()
+        .toBuffer();
+
+      const worker = await createWorker('eng');
+      try {
+        const result = await worker.recognize(preprocessed);
+        return {
+          text: result.data.text ?? '',
+          confidence: Math.round((result.data.confidence ?? 0) * 100) / 100,
+        };
+      } finally {
+        await worker.terminate();
+      }
+    });
+    this.chain = task.catch(() => undefined);
+    return task;
+  }
 }
 
 export class SsChannelVerifyService {
   private readonly cache = new Map<string, SsChannelConfigCache>();
+  private readonly extractor: SocialOcrExtractor;
+  private readonly openaiApiKey?: string;
+  private readonly geminiApiKey?: string;
 
-  constructor(private readonly db: PrismaClient) {}
+  constructor(
+    private readonly db: PrismaClient,
+    options?: {
+      extractor?: SocialOcrExtractor;
+      openaiApiKey?: string;
+      geminiApiKey?: string;
+    }
+  ) {
+    this.extractor = options?.extractor ?? new SerializedTesseractExtractor();
+    this.openaiApiKey = options?.openaiApiKey;
+    this.geminiApiKey = options?.geminiApiKey;
+  }
 
   public invalidateCache(guildId: string): void {
     this.cache.delete(guildId);
@@ -40,6 +168,7 @@ export class SsChannelVerifyService {
       ssVerifyRoleId: s?.ssVerifyRoleId ?? null,
       verifyHereChannelId: s?.verifyHereChannelId ?? null,
       confirmedTeamsChannelId: s?.confirmedTeamsChannelId ?? null,
+      targets: parseStoredTargets(s?.ssVerifyTargets),
     };
     this.cache.set(guildId, data);
     return data;
@@ -88,24 +217,38 @@ export class SsChannelVerifyService {
     }
   }
 
-  public async setup(guild: Guild, actorId: string): Promise<{
+  public async setup(
+    guild: Guild,
+    actorId: string,
+    newTargets?: SsVerifyTarget[]
+  ): Promise<{
     roleId: string;
     categoryId: string;
     howToVerifyChannelId: string;
     verifyHereChannelId: string;
     confirmedTeamsChannelId: string;
+    targets: SsVerifyTarget[];
   }> {
     const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
-    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+    if (
+      !me?.permissions.has(PermissionFlagsBits.ManageChannels) ||
+      !me?.permissions.has(PermissionFlagsBits.ManageRoles)
+    ) {
       throw new Error('INFA QT needs both **"Manage Channels"** and **"Manage Roles"** permissions.');
     }
 
     const settings = await this.db.guildSettings.findUnique({ where: { guildId: guild.id } });
+    const effectiveTargets =
+      newTargets && newTargets.length > 0
+        ? newTargets
+        : parseStoredTargets(settings?.ssVerifyTargets);
 
     // 1. Create or reuse "SS Verify" role
     let role: Role | null = null;
     if (settings?.ssVerifyRoleId) {
-      role = guild.roles.cache.get(settings.ssVerifyRoleId) ?? (await guild.roles.fetch(settings.ssVerifyRoleId).catch(() => null));
+      role =
+        guild.roles.cache.get(settings.ssVerifyRoleId) ??
+        (await guild.roles.fetch(settings.ssVerifyRoleId).catch(() => null));
     }
     if (!role) {
       role = guild.roles.cache.find((r) => r.name.toLowerCase() === 'ss verify') ?? null;
@@ -142,7 +285,6 @@ export class SsChannelVerifyService {
       await guild.channels.fetch(category.id).catch(() => undefined);
     }
 
-    // Overwrites
     const botAllow = {
       id: me.id,
       allow: [
@@ -160,7 +302,12 @@ export class SsChannelVerifyService {
       {
         id: guild.roles.everyone.id,
         allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
-        deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.AddReactions, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.CreatePrivateThreads],
+        deny: [
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.AddReactions,
+          PermissionFlagsBits.CreatePublicThreads,
+          PermissionFlagsBits.CreatePrivateThreads,
+        ],
       },
       botAllow,
     ];
@@ -178,7 +325,6 @@ export class SsChannelVerifyService {
       botAllow,
     ];
 
-    // Confirmed teams channel is HIDDEN from @everyone — ONLY @SS Verify (+ bot/admins) can see & write!
     const confirmedOverwrites: OverwriteResolvable[] = [
       {
         id: guild.roles.everyone.id,
@@ -203,28 +349,41 @@ export class SsChannelVerifyService {
       overwrites: OverwriteResolvable[]
     ) => {
       if (existingId) {
-        const ch = guild.channels.cache.get(existingId) ?? (await guild.channels.fetch(existingId).catch(() => null));
+        const ch =
+          guild.channels.cache.get(existingId) ??
+          (await guild.channels.fetch(existingId).catch(() => null));
         if (ch && ch.type === ChannelType.GuildText) {
           await ch.setParent(category!.id, { lockPermissions: false }).catch(() => undefined);
           await ch.permissionOverwrites.set(overwrites).catch(() => undefined);
           return ch as TextChannel;
         }
       }
-      return this.createChildWithFallback(guild, category!.id, primaryName, fallbackName, topic, overwrites, actorId);
+      return this.createChildWithFallback(
+        guild,
+        category!.id,
+        primaryName,
+        fallbackName,
+        topic,
+        overwrites,
+        actorId
+      );
     };
 
+    const requiredCount = effectiveTargets.length;
     const howToCh = await getOrCreate(
       settings?.howToVerifyChannelId,
       'how・to・verify',
       'how-to-verify',
-      'Step-by-step instructions to complete 4-screenshot verification',
+      'Step-by-step instructions to complete screenshot verification',
       howToOverwrites
     );
     const verifyHereCh = await getOrCreate(
       settings?.verifyHereChannelId,
       'verify・here',
       'verify-here',
-      'Upload 4 unique screenshots here to unlock the SS Verify role',
+      requiredCount > 0
+        ? `Upload ${requiredCount} Follow/Subscribe screenshot(s) here to unlock SS Verify`
+        : 'Admin: run /ss-setup target1:<handle> to enable strict OCR verification',
       verifyHereOverwrites
     );
     const confirmedCh = await getOrCreate(
@@ -235,26 +394,40 @@ export class SsChannelVerifyService {
       confirmedOverwrites
     );
 
-    // Post clean guide embeds
+    const targetsBlock = formatTargetsList(effectiveTargets);
+    const countLabel = requiredCount > 0 ? `${requiredCount}` : 'your required';
+
     await howToCh.send({
       embeds: [
         EmbedFactory.info(
-          'How To Verify (4 Screenshots)',
-          `1. Open <#${verifyHereCh.id}>.\n` +
-            `2. Upload **${REQUIRED_SS_COUNT} unique screenshots** (duplicate screenshots are rejected automatically).\n` +
-            `3. Once all **${REQUIRED_SS_COUNT}/4** are verified, INFA QT automatically assigns you the <@&${role.id}> role!\n` +
-            `4. <#${confirmedCh.id}> will unlock for you — simply write your **team name** there and the bot will confirm it with ✅.`
+          requiredCount > 0
+            ? `How To Verify (${requiredCount} Account${requiredCount === 1 ? '' : 's'})`
+            : 'How To Verify (Setup Pending)',
+          requiredCount > 0
+            ? `1. Follow / subscribe to these accounts:\n${targetsBlock}\n\n` +
+                `2. Open <#${verifyHereCh.id}> and upload **clear screenshots** showing the **username** and **Following / Subscribed** button.\n` +
+                `3. Wrong pages, unfollowed screenshots, or duplicates are **automatically rejected**.\n` +
+                `4. Once all **${requiredCount}/${requiredCount}** pass, INFA QT gives you <@&${role.id}>!\n` +
+                `5. <#${confirmedCh.id}> unlocks — post your **team name** there to get ✅.`
+            : `Admin must configure target handles first:\n\`/ss-setup target1:insta_handle1 target2:insta_handle2 target3:insta_handle3 target4:insta_handle4\`\n*(Prefix YouTube channels with \`yt:\`, e.g. \`yt:MyChannel\`.)*`
         ),
       ],
     });
 
     await verifyHereCh.send({
       embeds: [
-        EmbedFactory.success(
-          'SS Verification Channel',
-          `Upload **${REQUIRED_SS_COUNT} unique screenshots** here as image attachments.\n` +
-            `INFA QT tracks your progress automatically and grants <@&${role.id}> when you reach **${REQUIRED_SS_COUNT}/${REQUIRED_SS_COUNT}**!`
-        ),
+        requiredCount > 0
+          ? EmbedFactory.success(
+              'Strict OCR Verification Active',
+              `Upload **${countLabel}** screenshot(s) proving you follow/subscribe to:\n${targetsBlock}\n\n` +
+                `• Make sure the **@username** and **Following / Subscribed** button are clearly visible.\n` +
+                `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
+            )
+          : EmbedFactory.warning(
+              'Target Accounts Not Set Yet',
+              'Verification is paused so random images are **not** accepted.\n' +
+                'Admin: run `/ss-setup target1:<insta_handle> ...` to set which accounts must be followed.'
+            ),
       ],
     });
 
@@ -266,6 +439,9 @@ export class SsChannelVerifyService {
         howToVerifyChannelId: howToCh.id,
         verifyHereChannelId: verifyHereCh.id,
         confirmedTeamsChannelId: confirmedCh.id,
+        ...(newTargets && newTargets.length > 0
+          ? { ssVerifyTargets: newTargets as unknown as Prisma.InputJsonValue }
+          : {}),
       },
       create: {
         guildId: guild.id,
@@ -274,6 +450,7 @@ export class SsChannelVerifyService {
         howToVerifyChannelId: howToCh.id,
         verifyHereChannelId: verifyHereCh.id,
         confirmedTeamsChannelId: confirmedCh.id,
+        ssVerifyTargets: effectiveTargets as unknown as Prisma.InputJsonValue,
       },
     });
     this.invalidateCache(guild.id);
@@ -284,6 +461,340 @@ export class SsChannelVerifyService {
       howToVerifyChannelId: howToCh.id,
       verifyHereChannelId: verifyHereCh.id,
       confirmedTeamsChannelId: confirmedCh.id,
+      targets: effectiveTargets,
+    };
+  }
+
+  private async runOptionalAiVisionForTargets(
+    imageBuffer: Buffer,
+    targets: SsVerifyTarget[]
+  ): Promise<{ matchedIndex: number | null; reason: string } | null> {
+    if (!this.geminiApiKey && !this.openaiApiKey) return null;
+
+    const base64 = imageBuffer.toString('base64');
+    const listText = targets.map((t, i) => `${i}: ${t.platform} "@${t.target}"`).join('\n');
+    const prompt =
+      `You are verifying a social media follow/subscribe screenshot.\n` +
+      `Check if this screenshot CLEARLY shows the user is CURRENTLY FOLLOWING (Instagram "Following" or "Requested") or SUBSCRIBED (YouTube "Subscribed") to ONE of these target accounts:\n${listText}\n` +
+      `If it shows "Follow"/"Subscribe" (not followed), wrong account, cropped out, or unrelated image, set matchedIndex to null.\n` +
+      `Respond ONLY with strict JSON: {"matchedIndex": number | null, "confidence": 0-100, "reason": "short reason"}`;
+
+    try {
+      if (this.geminiApiKey) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(this.geminiApiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: prompt },
+                    { inline_data: { mime_type: 'image/png', data: base64 } },
+                  ],
+                },
+              ],
+              generationConfig: { response_mime_type: 'application/json', maxOutputTokens: 160 },
+            }),
+          }
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { matchedIndex?: number | null; confidence?: number; reason?: string };
+        const idx =
+          typeof parsed.matchedIndex === 'number' &&
+          parsed.matchedIndex >= 0 &&
+          parsed.matchedIndex < targets.length &&
+          (parsed.confidence ?? 0) >= 65
+            ? parsed.matchedIndex
+            : null;
+        return { matchedIndex: idx, reason: String(parsed.reason ?? '') };
+      }
+
+      if (this.openaiApiKey) {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.openaiApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'gpt-4o-mini',
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: `data:image/png;base64,${base64}` } },
+                ],
+              },
+            ],
+            max_tokens: 160,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const raw = data.choices?.[0]?.message?.content;
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { matchedIndex?: number | null; confidence?: number; reason?: string };
+        const idx =
+          typeof parsed.matchedIndex === 'number' &&
+          parsed.matchedIndex >= 0 &&
+          parsed.matchedIndex < targets.length &&
+          (parsed.confidence ?? 0) >= 65
+            ? parsed.matchedIndex
+            : null;
+        return { matchedIndex: idx, reason: String(parsed.reason ?? '') };
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  /**
+   * Evaluates a screenshot buffer against a guild's configured target accounts
+   * using SHA-256, perceptual dHash, local Tesseract OCR, and optional AI Vision.
+   */
+  public async evaluateUpload(params: {
+    guildId: string;
+    userId: string;
+    imageBuffer: Buffer;
+    targets: SsVerifyTarget[];
+    messageId: string;
+  }): Promise<{
+    result: SsVerifyEvaluationOutput;
+    verifiedKeys: Set<string>;
+    remaining: SsVerifyTarget[];
+    complete: boolean;
+  }> {
+    const MAX_BYTES = 10 * 1024 * 1024;
+    const verifiedRows = await this.db.ssVerifyProgress.findMany({
+      where: { guildId: params.guildId, userId: params.userId },
+      select: { matchedTarget: true },
+    });
+    const verifiedKeys = new Set(
+      verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
+    );
+    const remaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
+
+    if (params.targets.length === 0) {
+      return {
+        result: {
+          status: 'NO_TARGETS',
+          reason:
+            'No target accounts are configured yet. An admin must run `/ss-setup target1:<insta_handle> ...` before screenshots can be verified.',
+        },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    if (params.imageBuffer.length === 0 || params.imageBuffer.length > MAX_BYTES) {
+      return {
+        result: { status: 'REJECTED', reason: 'Image must be non-empty and under 10 MB.' },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    // 1. Validate decodable image & compute SHA-256 + dHash
+    let sha256: string;
+    let perceptualHash: string;
+    try {
+      const hashes = await computeImageHashes(params.imageBuffer);
+      sha256 = hashes.sha256;
+      perceptualHash = hashes.perceptualHash;
+    } catch {
+      return {
+        result: { status: 'REJECTED', reason: 'Could not read that file as a valid image screenshot.' },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    // 2. Exact duplicate SHA-256 check across entire server
+    const exactMatch = await this.db.ssVerifyProgress.findUnique({
+      where: { guildId_imageSha256: { guildId: params.guildId, imageSha256: sha256 } },
+      select: { id: true },
+    });
+    if (exactMatch) {
+      return {
+        result: {
+          status: 'DUPLICATE',
+          reason: 'This exact screenshot was already submitted. Please upload your own fresh screenshot.',
+        },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    // 3. Perceptual near-duplicate dHash check (catches re-saved / slightly cropped copies)
+    const priorHashes = await this.db.ssVerifyProgress.findMany({
+      where: { guildId: params.guildId, perceptualHash: { not: null } },
+      select: { perceptualHash: true },
+      orderBy: { createdAt: 'desc' },
+      take: 250,
+    });
+    for (const prev of priorHashes) {
+      if (prev.perceptualHash && hammingDistanceHex(perceptualHash, prev.perceptualHash) <= 6) {
+        return {
+          result: {
+            status: 'DUPLICATE',
+            reason: 'This screenshot looks nearly identical to one already submitted (crop/re-save detected).',
+          },
+          verifiedKeys,
+          remaining,
+          complete: false,
+        };
+      }
+    }
+
+    // 4. Local OCR extraction (free, serialized)
+    let ocrText = '';
+    let ocrConfidence = 0;
+    try {
+      const ocr = await this.extractor.extractText(params.imageBuffer);
+      ocrText = ocr.text;
+      ocrConfidence = ocr.confidence;
+    } catch {
+      ocrText = '';
+      ocrConfidence = 0;
+    }
+
+    // 5. Evaluate OCR against all configured targets
+    let bestUnverified: SsVerifyTarget | null = null;
+    let alreadyMatched: SsVerifyTarget | null = null;
+    let sawTargetWithoutFollow = false;
+    let sawFollowWithoutTarget = false;
+
+    for (const target of params.targets) {
+      const evalRes = evaluateSocialVerification({
+        platform: target.platform,
+        targetAccount: target.target,
+        ocrText,
+        ocrConfidence,
+        exactDuplicate: false,
+        closestSimilarityDistance: null,
+        rateLimited: false,
+      });
+
+      const readable = ocrConfidence >= 35 && ocrText.trim().length >= 6;
+      const passes =
+        readable &&
+        evalRes.checks.platformDetected &&
+        evalRes.checks.usernameDetected &&
+        evalRes.checks.evidenceDetected;
+
+      if (passes) {
+        const key = normalizeTargetKey(target);
+        if (verifiedKeys.has(key)) {
+          alreadyMatched = target;
+        } else {
+          bestUnverified = target;
+          break;
+        }
+      } else {
+        if (evalRes.checks.usernameDetected && !evalRes.checks.evidenceDetected) {
+          sawTargetWithoutFollow = true;
+        }
+        if (evalRes.checks.evidenceDetected && !evalRes.checks.usernameDetected) {
+          sawFollowWithoutTarget = true;
+        }
+      }
+    }
+
+    // 6. Optional AI Vision fallback when OCR couldn't verify (only runs if GEMINI_API_KEY / OPENAI_API_KEY is set)
+    if (!bestUnverified && !alreadyMatched && remaining.length > 0 && (this.geminiApiKey || this.openaiApiKey)) {
+      const aiCheck = await this.runOptionalAiVisionForTargets(params.imageBuffer, remaining);
+      if (aiCheck && aiCheck.matchedIndex !== null) {
+        bestUnverified = remaining[aiCheck.matchedIndex] ?? null;
+      }
+    }
+
+    if (bestUnverified) {
+      const key = normalizeTargetKey(bestUnverified);
+      await this.db.ssVerifyProgress.create({
+        data: {
+          guildId: params.guildId,
+          userId: params.userId,
+          imageSha256: sha256,
+          perceptualHash,
+          matchedTarget: key,
+          messageId: params.messageId,
+        },
+      });
+      verifiedKeys.add(key);
+      const nextRemaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
+      return {
+        result: {
+          status: 'MATCHED',
+          matchedTarget: bestUnverified,
+          matchedKey: key,
+          reason: `Verified ${bestUnverified.platform === 'YOUTUBE' ? 'YouTube' : 'Instagram'} follow/subscribe for \`@${bestUnverified.target}\`.`,
+        },
+        verifiedKeys,
+        remaining: nextRemaining,
+        complete: nextRemaining.length === 0,
+      };
+    }
+
+    if (alreadyMatched) {
+      return {
+        result: {
+          status: 'ALREADY_VERIFIED_TARGET',
+          matchedTarget: alreadyMatched,
+          reason: `You already verified \`@${alreadyMatched.target}\`. Upload a screenshot for one of your remaining accounts.`,
+        },
+        verifiedKeys,
+        remaining,
+        complete: remaining.length === 0,
+      };
+    }
+
+    if (sawTargetWithoutFollow) {
+      return {
+        result: {
+          status: 'REJECTED',
+          reason: 'Found the account name, but **"Following"** / **"Subscribed"** was NOT visible. Follow/subscribe first and take a full screenshot.',
+        },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    if (sawFollowWithoutTarget) {
+      return {
+        result: {
+          status: 'REJECTED',
+          reason: 'This looks like a **wrong account** screenshot. Make sure it matches one of the required handles clearly.',
+        },
+        verifiedKeys,
+        remaining,
+        complete: false,
+      };
+    }
+
+    return {
+      result: {
+        status: 'REJECTED',
+        reason: 'Could not verify this screenshot against any required account. Upload a clear, uncropped screenshot showing the **@username** and **Following / Subscribed** status.',
+      },
+      verifiedKeys,
+      remaining,
+      complete: false,
     };
   }
 
@@ -291,7 +802,7 @@ export class SsChannelVerifyService {
     if (!message.guild || !message.guildId || message.author.bot) return false;
     const cfg = await this.getConfig(message.guildId);
 
-    // 1. Confirmed teams channel: react ✅ when verified user writes their team name!
+    // 1. Confirmed teams channel: react ✅ when verified user writes their team name
     if (cfg.confirmedTeamsChannelId && message.channelId === cfg.confirmedTeamsChannelId) {
       if (message.content.trim().length >= 2) {
         await message.react('✅').catch(() => undefined);
@@ -299,71 +810,96 @@ export class SsChannelVerifyService {
       return true;
     }
 
-    // 2. Verify here channel: count unique uploaded image screenshots (4 -> SS Verify role!)
+    // 2. Verify here channel: strict OCR + hash verification against configured target accounts
     if (cfg.verifyHereChannelId && message.channelId === cfg.verifyHereChannelId) {
-      const imageAttachments = [...message.attachments.values()].filter((a) =>
-        (a.contentType ?? '').startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(a.name ?? '')
+      const imageAttachments = [...message.attachments.values()].filter(
+        (a) =>
+          (a.contentType ?? '').startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(a.name ?? '')
       );
       if (imageAttachments.length === 0) return false;
 
-      let accepted = 0;
-      let duplicates = 0;
-      for (const att of imageAttachments) {
-        const res = await fetch(att.url).catch(() => null);
-        if (!res?.ok) continue;
-        const buf = Buffer.from(await res.arrayBuffer());
-        const sha256 = createHash('sha256').update(buf).digest('hex');
-
-        const existing = await this.db.ssVerifyProgress.findUnique({
-          where: { guildId_imageSha256: { guildId: message.guildId, imageSha256: sha256 } },
-        });
-        if (existing) {
-          duplicates++;
-          continue;
-        }
-
-        await this.db.ssVerifyProgress.create({
-          data: {
-            guildId: message.guildId,
-            userId: message.author.id,
-            imageSha256: sha256,
-            messageId: message.id,
-          },
-        });
-        accepted++;
-      }
-
-      const totalCount = await this.db.ssVerifyProgress.count({
-        where: { guildId: message.guildId, userId: message.author.id },
-      });
-
-      if (duplicates > 0 && accepted === 0) {
-        const reply = await message
+      if (cfg.targets.length === 0) {
+        await message.react('⚠️').catch(() => undefined);
+        const warn = await message
           .reply({
             embeds: [
               EmbedFactory.warning(
-                'Duplicate Screenshot Ignored',
-                `That screenshot was already submitted. Your current progress: **${Math.min(totalCount, REQUIRED_SS_COUNT)}/${REQUIRED_SS_COUNT}**.`
+                'Verification Targets Not Configured',
+                'INFA QT will **not** accept random screenshots.\nAdmin: run `/ss-setup target1:<insta_handle> target2:<insta_handle> ...` to set your required account(s).'
               ),
             ],
           })
           .catch(() => null);
-        if (reply) setTimeout(() => void reply.delete().catch(() => undefined), 6000);
+        if (warn) setTimeout(() => void warn.delete().catch(() => undefined), 15_000);
         return true;
       }
 
-      if (totalCount >= REQUIRED_SS_COUNT && cfg.ssVerifyRoleId) {
+      const acceptedNames: string[] = [];
+      const errors: string[] = [];
+      let latestRemaining: SsVerifyTarget[] = cfg.targets;
+      let verifiedCount = 0;
+      let isComplete = false;
+
+      for (const att of imageAttachments) {
+        const res = await fetch(att.url).catch(() => null);
+        if (!res?.ok) {
+          errors.push(`Could not download \`${att.name ?? 'image'}\`.`);
+          continue;
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        const out = await this.evaluateUpload({
+          guildId: message.guildId,
+          userId: message.author.id,
+          imageBuffer: buf,
+          targets: cfg.targets,
+          messageId: message.id,
+        });
+        latestRemaining = out.remaining;
+        verifiedCount = cfg.targets.length - out.remaining.length;
+        isComplete = out.complete;
+
+        if (out.result.status === 'MATCHED' && out.result.matchedTarget) {
+          acceptedNames.push(`\`@${out.result.matchedTarget.target}\``);
+        } else {
+          errors.push(out.result.reason);
+        }
+      }
+
+      if (acceptedNames.length === 0) {
+        await message.react('❌').catch(() => undefined);
+        const remainingText =
+          latestRemaining.length > 0
+            ? `\n\n**Still needed:**\n${formatTargetsList(latestRemaining)}`
+            : '';
+        const errReply = await message
+          .reply({
+            embeds: [
+              EmbedFactory.error(
+                'Screenshot Rejected',
+                `${errors[0] ?? 'Screenshot did not match any required account.'}${remainingText}`
+              ),
+            ],
+          })
+          .catch(() => null);
+        if (errReply) setTimeout(() => void errReply.delete().catch(() => undefined), 18_000);
+        return true;
+      }
+
+      if (isComplete && cfg.ssVerifyRoleId) {
         await message.react('✅').catch(() => undefined);
-        const member = message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
+        const member =
+          message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
         if (member && !member.roles.cache.has(cfg.ssVerifyRoleId)) {
-          await member.roles.add(cfg.ssVerifyRoleId, 'Completed 4 unique SS verification screenshots').catch(() => undefined);
+          await member.roles
+            .add(cfg.ssVerifyRoleId, 'Completed OCR SS verification for all required accounts')
+            .catch(() => undefined);
         }
         await message
           .reply({
             embeds: [
               EmbedFactory.success(
-                'Verification Complete (4/4)',
-                `You received the <@&${cfg.ssVerifyRoleId}> role!\n` +
+                `Verification Complete (${cfg.targets.length}/${cfg.targets.length})`,
+                `Verified: ${acceptedNames.join(', ')}\nYou received the <@&${cfg.ssVerifyRoleId}> role!\n` +
                   `Now open <#${cfg.confirmedTeamsChannelId}> and write your **team name** — INFA QT will confirm it with ✅.`
               ),
             ],
@@ -371,12 +907,13 @@ export class SsChannelVerifyService {
           .catch(() => undefined);
       } else {
         await message.react('⏳').catch(() => undefined);
+        const note = errors.length > 0 ? `\n\n*Ignored image:* ${errors[0]}` : '';
         await message
           .reply({
             embeds: [
               EmbedFactory.info(
-                `Screenshot Progress: ${totalCount}/${REQUIRED_SS_COUNT}`,
-                `Accepted **${accepted}** unique screenshot(s). Upload **${REQUIRED_SS_COUNT - totalCount}** more to unlock the **SS Verify** role!`
+                `Progress: ${verifiedCount}/${cfg.targets.length}`,
+                `Accepted: ${acceptedNames.join(', ')}${note}\n\n**Remaining account(s):**\n${formatTargetsList(latestRemaining)}`
               ),
             ],
           })

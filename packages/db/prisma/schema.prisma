@@ -246,9 +246,10 @@ model GuildSettings {
   ssVerifyRoleId         String?
   ssVerifyCategoryId     String?
   howToVerifyChannelId   String?
-  verifyHereChannelId    String?
+  verifyHereChannelId     String?
   confirmedTeamsChannelId String?
-  ownerAutoReactEnabled  Boolean  @default(true)
+  ssVerifyTargets         Json     @default("[]")
+  ownerAutoReactEnabled   Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
   defaultScoringPresetId String?
@@ -995,14 +996,17 @@ model UserModPermission {
 }
 
 model SsVerifyProgress {
-  id          String   @id @default(cuid())
-  guildId     String
-  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
-  userId      String
-  imageSha256 String
-  messageId   String
-  createdAt   DateTime @default(now())
+  id             String   @id @default(cuid())
+  guildId        String
+  guild          Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId         String
+  imageSha256    String
+  perceptualHash String?
+  matchedTarget  String?
+  messageId      String
+  createdAt      DateTime @default(now())
 
   @@unique([guildId, imageSha256])
+  @@unique([guildId, userId, matchedTarget])
   @@index([guildId, userId])
 }

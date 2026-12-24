@@ -107,7 +107,10 @@ export class InfaClient extends Client {
     const tickets = new TicketService(db);
     const voiceStay = new VoiceStayService(db);
     const userModPerms = new UserModPermissionService(db, botOwnerIds);
-    const ssChannelVerify = new SsChannelVerifyService(db);
+    const ssChannelVerify = new SsChannelVerifyService(db, {
+      openaiApiKey: env.AI_VISION_API_KEY || env.OPENAI_API_KEY,
+      geminiApiKey: env.GEMINI_API_KEY,
+    });
 
     this.services = {
       db,

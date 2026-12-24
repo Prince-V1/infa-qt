@@ -10,6 +10,8 @@ import {
 import { AutoReactionService } from '../src/services/AutoReactionService.js';
 import { parseTCommand } from '../src/services/ModerationActions.js';
 import { buildAllCommands } from '../src/commands/registry.js';
+import { SsChannelVerifyService, parseTargetInput } from '../src/services/SsChannelVerifyService.js';
+import sharp from 'sharp';
 
 describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Security', () => {
   let ctx: TestDbContext;
@@ -120,5 +122,127 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     const teamJson = commands.find((c) => c.data.name === 'team')!.data.toJSON();
     const teamSubs = (teamJson.options ?? []).map((o) => o.name);
     expect(teamSubs).not.toContain('leaderboard');
+  });
+
+  it('rejects random, wrong-account, unfollowed, and duplicate screenshots in #verify・here OCR flow', async () => {
+    let fakeText = '';
+    let fakeConf = 90;
+    const svc = new SsChannelVerifyService(ctx.prisma, {
+      extractor: {
+        extractText: async () => ({ text: fakeText, confidence: fakeConf }),
+      },
+    });
+
+    const targets = [
+      parseTargetInput('@infaw_esports')!,
+      parseTargetInput('yt:INFA Gaming')!,
+    ];
+    expect(targets[0]).toEqual({ platform: 'INSTAGRAM', target: 'infaw_esports' });
+    expect(targets[1]).toEqual({ platform: 'YOUTUBE', target: 'INFA Gaming' });
+
+    const makeImg = async (r: number, g: number, b: number) =>
+      sharp({ create: { width: 40, height: 40, channels: 3, background: { r, g, b } } })
+        .png()
+        .toBuffer();
+
+    const u = '710000000000000077';
+
+    // 1. No targets configured -> blocks random images
+    const img1 = await makeImg(10, 20, 30);
+    const noTargetRes = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: img1,
+      targets: [],
+      messageId: 'm1',
+    });
+    expect(noTargetRes.result.status).toBe('NO_TARGETS');
+
+    // 2. Random image / wrong account -> REJECTED
+    fakeText = 'instagram random_other_page followers 120 following';
+    const wrongAcct = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: img1,
+      targets,
+      messageId: 'm2',
+    });
+    expect(wrongAcct.result.status).toBe('REJECTED');
+
+    // 3. Target account, but NOT following ("Follow" instead of "Following") -> REJECTED
+    fakeText = 'instagram infaw_esports followers 500 posts 20 Follow Message';
+    const unfollowed = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: img1,
+      targets,
+      messageId: 'm3',
+    });
+    expect(unfollowed.result.status).toBe('REJECTED');
+    expect(unfollowed.result.reason).toContain('Following');
+
+    // 4. Valid Instagram Following screenshot -> MATCHED (1/2)
+    fakeText = 'instagram infaw_esports followers 500 posts 20 Following Message';
+    const validIg = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: img1,
+      targets,
+      messageId: 'm4',
+    });
+    expect(validIg.result.status).toBe('MATCHED');
+    expect(validIg.complete).toBe(false);
+    expect(validIg.remaining.length).toBe(1);
+
+    // 5. Same exact image uploaded again -> DUPLICATE
+    const dup = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: img1,
+      targets,
+      messageId: 'm5',
+    });
+    expect(dup.result.status).toBe('DUPLICATE');
+
+    // 6. Different image showing the SAME already-verified Insta account -> ALREADY_VERIFIED_TARGET
+    const makeDistinctImg = async (mode: 'left' | 'right' | 'diag') => {
+      const buf = Buffer.alloc(64 * 64 * 3);
+      for (let y = 0; y < 64; y++) {
+        for (let x = 0; x < 64; x++) {
+          let v = 0;
+          if (mode === 'left') v = x < 32 ? 255 - x * 4 : x * 3;
+          else if (mode === 'right') v = (x + y) % 32 < 16 ? 250 : 10;
+          else v = (x ^ y) % 24 < 12 ? 245 : 15;
+          const idx = (y * 64 + x) * 3;
+          buf[idx] = v;
+          buf[idx + 1] = mode === 'left' ? 255 - v : v;
+          buf[idx + 2] = mode === 'right' ? (x * 4) % 255 : (y * 4) % 255;
+        }
+      }
+      return sharp(buf, { raw: { width: 64, height: 64, channels: 3 } }).png().toBuffer();
+    };
+    const imgPat = await makeDistinctImg('left');
+    const alreadyRes = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: imgPat,
+      targets,
+      messageId: 'm6',
+    });
+    expect(alreadyRes.result.status).toBe('ALREADY_VERIFIED_TARGET');
+
+    // 7. Distinct valid YouTube Subscribed screenshot -> MATCHED (2/2, COMPLETE!)
+    const imgYt = await makeDistinctImg('right');
+    fakeText = 'youtube INFA Gaming 10k subscribers Subscribed videos';
+    const validYt = await svc.evaluateUpload({
+      guildId,
+      userId: u,
+      imageBuffer: imgYt,
+      targets,
+      messageId: 'm7',
+    });
+    expect(validYt.result.status).toBe('MATCHED');
+    expect(validYt.complete).toBe(true);
+    expect(validYt.remaining.length).toBe(0);
   });
 });
