@@ -40,6 +40,20 @@ export class TicketService {
       me.permissions.has(PermissionFlagsBits.ManageRoles) ||
       me.permissions.has(PermissionFlagsBits.Administrator);
 
+    // Ensure dedicated "ticket" role exists so ONLY members with the "ticket" role can see user-created tickets
+    let staffRoleId = params.staffRoleId ?? existingConfig?.staffRoleId ?? null;
+    if (!staffRoleId && canManageOverwrites) {
+      let ticketRole = params.guild.roles.cache.find((r) => r.name.toLowerCase() === 'ticket') ?? null;
+      if (!ticketRole) {
+        ticketRole = await params.guild.roles.create({
+          name: 'ticket',
+          color: '#10B981',
+          reason: `Auto-created by INFA QT /ticket setup (${params.actorId})`,
+        });
+      }
+      staffRoleId = ticketRole.id;
+    }
+
     // Step 1: Resolve or auto-create PUBLIC category "Help & Support"
     let categoryId = params.categoryId ?? existingConfig?.categoryId ?? null;
     let categoryChannel =
@@ -118,10 +132,10 @@ export class TicketService {
           PermissionFlagsBits.ReadMessageHistory,
         ],
       },
-      ...(params.staffRoleId && params.guild.roles.cache.has(params.staffRoleId)
+      ...(staffRoleId && params.guild.roles.cache.has(staffRoleId)
         ? [
             {
-              id: params.staffRoleId,
+              id: staffRoleId,
               allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory],
               deny: [PermissionFlagsBits.SendMessages],
             },
@@ -209,7 +223,7 @@ export class TicketService {
         panelChannelId: panelChannel.id,
         panelMessageId: msg.id,
         categoryId,
-        staffRoleId: params.staffRoleId ?? null,
+        staffRoleId: staffRoleId ?? null,
         transcriptChannelId: params.transcriptChannelId ?? null,
         title,
         description,
@@ -219,14 +233,14 @@ export class TicketService {
         panelChannelId: panelChannel.id,
         panelMessageId: msg.id,
         categoryId,
-        staffRoleId: params.staffRoleId ?? null,
+        staffRoleId: staffRoleId ?? null,
         transcriptChannelId: params.transcriptChannelId ?? null,
         title,
         description,
       },
     });
 
-    return { config, messageId: msg.id, categoryId, panelChannelId: panelChannel.id };
+    return { config, messageId: msg.id, categoryId, panelChannelId: panelChannel.id, staffRoleId };
   }
 
   public async handleOpenButton(interaction: ButtonInteraction): Promise<void> {

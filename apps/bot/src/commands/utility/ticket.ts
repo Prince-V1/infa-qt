@@ -93,7 +93,7 @@ export const ticketCommand: BotCommand = {
             EmbedFactory.success(
               'Ticket System Ready',
               `Category: <#${result.categoryId}> *(public)*\nLocked Panel Channel: <#${result.panelChannelId}> *(members cannot type — button only)*` +
-                (staffRole ? `\nStaff Role: <@&${staffRole.id}>` : '') +
+                (result.staffRoleId ? `\nTicket Staff Role: <@&${result.staffRoleId}> *(only members with this role can view tickets)*` : '') +
                 (transcriptCh ? `\nTranscripts: <#${transcriptCh.id}>` : '')
             ),
           ],

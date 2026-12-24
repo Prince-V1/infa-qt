@@ -347,6 +347,9 @@ async function bootstrap() {
       }
     }
 
+    // Handle 4-screenshot verification channel & confirmed teams ✅ auto-react
+    void client.services.ssChannelVerify.handleMessage(message).catch(() => undefined);
+
     // Auto-react with 👑 when Bot Owner (or custom user) is mentioned
     void client.services.autoReact.handleMessage(message).catch(() => undefined);
 

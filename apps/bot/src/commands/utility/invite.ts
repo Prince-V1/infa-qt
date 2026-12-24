@@ -27,20 +27,15 @@ export function buildBotInviteUrl(clientId: string): string {
 export const inviteCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('invite')
-    .setDescription('Get the official INFA QT invite link for your BGMI esports server.'),
+    .setDescription('Find out how to invite INFA QT to your Discord server.'),
   async execute(interaction, ctx) {
-    const inviteUrl = buildBotInviteUrl(ctx.client.env.DISCORD_CLIENT_ID);
-    const dashboardUrl = ctx.client.env.NEXT_PUBLIC_APP_URL;
+    const ownerId = ctx.client.env.OWNER_ID?.trim() || '1313536541225910364';
 
     const lines = [
-      `**Add INFA QT to your Discord server:**\n[Invite INFA QT Bot](${inviteUrl})`,
+      `To invite **INFA QT** to your server, please contact <@${ownerId}> (\`${ownerId}\`).`,
       '',
-      'All scrims, tournaments, OCR screenshot verification, points tables, IDP, and dashboard features are **100% free** with zero paywalls.',
+      'Private access only — invite links are not shared publicly.',
     ];
-
-    if (dashboardUrl) {
-      lines.push(`\n**Web Dashboard:** ${dashboardUrl}`);
-    }
 
     const embed = EmbedFactory.info('Invite INFA QT', lines.join('\n'));
     await interaction.reply({ embeds: [embed], ephemeral: true });

@@ -16,6 +16,7 @@ import { ptmakerCommand } from './automation/ptmaker.js';
 import { idpCommand } from './automation/idp.js';
 import { regpanelCommand } from './automation/regpanel.js';
 import { reportCommand } from './reports/report.js';
+import { reportSetupCommand } from './reports/reportSetup.js';
 import { teamCommand } from './teams/team.js';
 import { playerCommand } from './teams/player.js';
 import { managepermsCommand } from './utility/manageperms.js';
@@ -42,6 +43,7 @@ import {
   verificationStatusCommand,
   verificationSetupCommand,
 } from './verification/verify.js';
+import { ssSetupCommand } from './verification/ssSetup.js';
 import { permissionsCommand } from './utility/permissions.js';
 import {
   configCommand,
@@ -67,9 +69,12 @@ const ADMIN_ONLY_COMMANDS = new Set([
   'tallow',
   'tesports',
   'prefix',
+  'reportsetup',
+  'ss-setup',
 ]);
 
 const MANAGER_ONLY_COMMANDS = new Set([
+  'help',
   'scrims',
   'scrim',
   'uscrims',
@@ -113,11 +118,13 @@ export function buildAllCommands(): BotCommand[] {
     verifyCommand,
     verificationStatusCommand,
     verificationSetupCommand,
+    ssSetupCommand,
     ssverifyCommand,
     ptmakerCommand,
     idpCommand,
     regpanelCommand,
     reportCommand,
+    reportSetupCommand,
     teamCommand,
     playerCommand,
     managepermsCommand,

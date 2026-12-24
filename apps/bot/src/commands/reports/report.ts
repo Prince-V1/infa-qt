@@ -1,4 +1,14 @@
-import { SlashCommandBuilder, type ChatInputCommandInteraction, type GuildMember, type TextChannel } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelType,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+  type ChatInputCommandInteraction,
+  type GuildMember,
+  type TextChannel,
+} from 'discord.js';
 import type { ReportStatus } from '@infa-qt/db';
 import type { BotCommand, CommandContext } from '../../types/command.js';
 import { EmbedFactory } from '../../embeds/EmbedFactory.js';
@@ -125,12 +135,108 @@ export const reportCommand: BotCommand = {
       });
 
       const settings = await ctx.client.services.db.guildSettings.findUnique({ where: { guildId } });
+      let privateChannel: TextChannel | null = null;
+
+      if (settings?.reportCategoryId && interaction.guild) {
+        const cat =
+          interaction.guild.channels.cache.get(settings.reportCategoryId) ??
+          (await interaction.guild.channels.fetch(settings.reportCategoryId).catch(() => null));
+        if (cat && cat.type === ChannelType.GuildCategory) {
+          const me =
+            interaction.guild.members.me ?? (await interaction.guild.members.fetchMe().catch(() => null));
+          const staffRoleIds = Array.from(
+            new Set([
+              ...(settings.adminRoleIds ?? []),
+              ...(settings.managerRoleIds ?? []),
+              ...(settings.moderatorRoleIds ?? []),
+            ])
+          ).filter((id) => interaction.guild!.roles.cache.has(id));
+
+          const chName = `report-${report.reportCode.toLowerCase().replace(/[^a-z0-9]/g, '')}`.slice(0, 90);
+          privateChannel = (await interaction.guild.channels
+            .create({
+              name: chName,
+              type: ChannelType.GuildText,
+              parent: cat.id,
+              topic: `Private report ${report.reportCode} by ${interaction.user.id}`,
+              permissionOverwrites: [
+                { id: interaction.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+                {
+                  id: interaction.user.id,
+                  allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.AttachFiles,
+                    PermissionFlagsBits.ReadMessageHistory,
+                  ],
+                },
+                ...(me
+                  ? [
+                      {
+                        id: me.id,
+                        allow: [
+                          PermissionFlagsBits.ViewChannel,
+                          PermissionFlagsBits.SendMessages,
+                          PermissionFlagsBits.EmbedLinks,
+                          PermissionFlagsBits.AttachFiles,
+                          PermissionFlagsBits.ManageChannels,
+                          PermissionFlagsBits.ReadMessageHistory,
+                        ],
+                      },
+                    ]
+                  : []),
+                ...staffRoleIds.map((rid) => ({
+                  id: rid,
+                  allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.AttachFiles,
+                    PermissionFlagsBits.ReadMessageHistory,
+                  ],
+                })),
+              ],
+              reason: `Private report channel for ${report.reportCode} by ${interaction.user.id}`,
+            })
+            .catch(() => null)) as TextChannel | null;
+
+          if (privateChannel) {
+            const reportEmbed = EmbedFactory.warning(
+              `Private Report — ${report.reportCode}`,
+              `**Target:** [${report.targetType}] ${report.targetRef}\n**Reason:** ${report.reason}`
+            ).addFields(
+              { name: 'Reporter', value: `<@${report.reporterId}>`, inline: true },
+              { name: 'Report ID', value: `\`${report.id}\``, inline: true },
+              {
+                name: 'Evidence',
+                value: evidenceUrls.length > 0 ? evidenceUrls.join('\n') : 'None attached',
+                inline: false,
+              }
+            );
+            const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+              new ButtonBuilder()
+                .setCustomId(`report:close:${report.id}:${report.reporterId}`)
+                .setLabel('Close Report')
+                .setStyle(ButtonStyle.Secondary),
+              new ButtonBuilder()
+                .setCustomId(`report:delete:${report.id}`)
+                .setLabel('Delete Channel')
+                .setStyle(ButtonStyle.Danger)
+            );
+            const mentions = [`<@${report.reporterId}>`, ...staffRoleIds.map((id) => `<@&${id}>`)].join(' ');
+            await privateChannel
+              .send({ content: mentions, embeds: [reportEmbed], components: [row] })
+              .catch(() => undefined);
+          }
+        }
+      }
+
       if (settings?.reportChannelId) {
         const ch = await ctx.client.channels.fetch(settings.reportChannelId).catch(() => null);
         if (ch?.isTextBased() && 'send' in ch) {
           const staffEmbed = EmbedFactory.warning(
             `New Report — ${report.reportCode}`,
-            `**Target:** [${report.targetType}] ${report.targetRef}\n**Reason:** ${report.reason}`
+            `**Target:** [${report.targetType}] ${report.targetRef}\n**Reason:** ${report.reason}` +
+              (privateChannel ? `\n**Channel:** <#${privateChannel.id}>` : '')
           ).addFields(
             { name: 'Reporter', value: `<@${report.reporterId}>`, inline: true },
             { name: 'Evidence', value: evidenceUrls.length > 0 ? evidenceUrls.join('\n') : 'None attached', inline: false }
@@ -143,7 +249,10 @@ export const reportCommand: BotCommand = {
         embeds: [
           EmbedFactory.success(
             'Report Submitted',
-            `Your confidential report has been logged under code \`${report.reportCode}\` (\`${report.id}\`). Authorised moderators will review it shortly.`
+            `Your confidential report has been logged under code \`${report.reportCode}\` (\`${report.id}\`).` +
+              (privateChannel
+                ? `\nA private channel has been opened for you and staff: <#${privateChannel.id}>.`
+                : ' Authorised moderators will review it shortly.')
           ),
         ],
         ephemeral: true,

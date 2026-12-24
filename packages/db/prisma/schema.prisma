@@ -202,6 +202,7 @@ model Guild {
   ticketConfig             TicketConfig?
   tickets                  Ticket[]
   userModPermissions       UserModPermission[]
+  ssVerifyProgress         SsVerifyProgress[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -241,6 +242,12 @@ model GuildSettings {
   reactionLogChannelId   String?
   securityLogChannelId   String?
   stayVoiceChannelId     String?
+  reportCategoryId       String?
+  ssVerifyRoleId         String?
+  ssVerifyCategoryId     String?
+  howToVerifyChannelId   String?
+  verifyHereChannelId    String?
+  confirmedTeamsChannelId String?
   ownerAutoReactEnabled  Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
@@ -985,4 +992,17 @@ model UserModPermission {
 
   @@unique([guildId, userId])
   @@index([guildId])
+}
+
+model SsVerifyProgress {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId      String
+  imageSha256 String
+  messageId   String
+  createdAt   DateTime @default(now())
+
+  @@unique([guildId, imageSha256])
+  @@index([guildId, userId])
 }

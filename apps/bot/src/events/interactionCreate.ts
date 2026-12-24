@@ -1,6 +1,6 @@
 import { ensureGuildInitialized } from '@infa-qt/db';
 import { InfaError } from '@infa-qt/shared';
-import type { ChatInputCommandInteraction, GuildMember, Interaction } from 'discord.js';
+import type { ButtonInteraction, ChatInputCommandInteraction, GuildMember, Interaction } from 'discord.js';
 import type { InfaClient } from '../client/InfaClient.js';
 import { EmbedFactory } from '../embeds/EmbedFactory.js';
 import { handleScrimButton, handleScrimModal } from '../interactions/scrimInteractions.js';
@@ -64,6 +64,48 @@ async function replyWithInteractionError(interaction: Interaction, client: InfaC
     await interaction.followUp({ embeds: [embed], ephemeral: true }).catch(() => undefined);
   } else {
     await interaction.reply({ embeds: [embed], ephemeral: true }).catch(() => undefined);
+  }
+}
+
+async function handleReportButton(interaction: ButtonInteraction, client: InfaClient): Promise<void> {
+  if (!interaction.guild || !interaction.guildId || !interaction.channel) return;
+  const [, action, , reporterId] = interaction.customId.split(':');
+  const actorCtx = {
+    guildId: interaction.guildId,
+    userId: interaction.user.id,
+    roleIds: extractMemberRoleIds(interaction.member),
+    isGuildOwner: interaction.guild.ownerId === interaction.user.id,
+    discordPermissionsBitfield: interaction.memberPermissions?.bitfield,
+  };
+
+  if (action === 'close') {
+    const isReporter = reporterId && interaction.user.id === reporterId;
+    if (!isReporter) {
+      await client.services.permissions.assertCanPerform(actorCtx, 'REPORT_MODERATE');
+    }
+    if ('permissionOverwrites' in interaction.channel && reporterId) {
+      await interaction.channel.permissionOverwrites
+        .edit(reporterId, { SendMessages: false })
+        .catch(() => undefined);
+    }
+    await interaction.reply({
+      embeds: [
+        EmbedFactory.warning(
+          'Report Closed',
+          `Closed by <@${interaction.user.id}>. Reporter can no longer send messages. Staff may delete this channel once finished.`
+        ),
+      ],
+    });
+    return;
+  }
+
+  if (action === 'delete') {
+    await client.services.permissions.assertCanPerform(actorCtx, 'REPORT_MODERATE');
+    await interaction.reply({
+      embeds: [EmbedFactory.info('Deleting Channel', 'Removing this private report channel...')],
+      ephemeral: true,
+    });
+    await interaction.channel.delete(`Private report deleted by ${interaction.user.id}`).catch(() => undefined);
   }
 }
 
@@ -169,6 +211,8 @@ export async function handleInteraction(
         await handleTEsportsButton(interaction, client);
       } else if (interaction.customId.startsWith('tprune:')) {
         await handleTPruneButton(interaction, client);
+      } else if (interaction.customId.startsWith('report:')) {
+        await handleReportButton(interaction, client);
       }
       return;
     }

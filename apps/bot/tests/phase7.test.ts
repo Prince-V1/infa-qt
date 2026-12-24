@@ -89,12 +89,36 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(parseTCommand('hello Tlock')).toBeNull();
   });
 
-  it('includes /serverlogs, /autoreact, /ticket, /vc, /tallow, /tesports, and /t* commands in the 44-command registry', () => {
-    const names = buildAllCommands().map((c) => c.data.name);
-    expect(names.length).toBe(44);
-    expect(new Set(names).size).toBe(44);
+  it('includes /serverlogs, /autoreact, /ticket, /vc, /tallow, /tesports, /ss-setup, /reportsetup, and /t* commands in the 46-command registry', () => {
+    const commands = buildAllCommands();
+    const names = commands.map((c) => c.data.name);
+    expect(names.length).toBe(46);
+    expect(new Set(names).size).toBe(46);
     expect(names).toEqual(
-      expect.arrayContaining(['serverlogs', 'autoreact', 'ticket', 'vc', 'tallow', 'tesports', 'tlock', 'tunlock', 'tclear', 'tclearall'])
+      expect.arrayContaining([
+        'serverlogs',
+        'autoreact',
+        'ticket',
+        'vc',
+        'tallow',
+        'tesports',
+        'ss-setup',
+        'reportsetup',
+        'tlock',
+        'tunlock',
+        'tclear',
+        'tclearall',
+      ])
     );
+
+    const helpJson = commands.find((c) => c.data.name === 'help')!.data.toJSON();
+    expect(helpJson.default_member_permissions).toBe('32');
+
+    const inviteJson = commands.find((c) => c.data.name === 'invite')!.data.toJSON();
+    expect(inviteJson.default_member_permissions).toBeUndefined();
+
+    const teamJson = commands.find((c) => c.data.name === 'team')!.data.toJSON();
+    const teamSubs = (teamJson.options ?? []).map((o) => o.name);
+    expect(teamSubs).not.toContain('leaderboard');
   });
 });

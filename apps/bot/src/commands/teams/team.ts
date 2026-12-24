@@ -12,7 +12,7 @@ function getRoles(interaction: ChatInputCommandInteraction): string[] {
 export const teamCommand: BotCommand = {
   data: new SlashCommandBuilder()
     .setName('team')
-    .setDescription('BGMI esports team profiles, verification, and server leaderboards.')
+    .setDescription('BGMI esports team profiles and verification.')
     .addSubcommand((sub) =>
       sub
         .setName('register')
@@ -34,9 +34,6 @@ export const teamCommand: BotCommand = {
         .setDescription('Verify an esports team in this server (Staff only).')
         .addStringOption((o) => o.setName('name').setDescription('Team name or ID').setRequired(true))
         .addBooleanOption((o) => o.setName('verified').setDescription('Verification status (default true)'))
-    )
-    .addSubcommand((sub) =>
-      sub.setName('leaderboard').setDescription('View top ranked BGMI teams in this server.')
     ),
 
   async execute(interaction, ctx: CommandContext) {
@@ -126,23 +123,6 @@ export const teamCommand: BotCommand = {
         ephemeral: true,
       });
       return;
-    }
-
-    if (sub === 'leaderboard') {
-      const teams = await ctx.client.services.profiles.getTeamLeaderboard(guildId, 10);
-      const body =
-        teams.length > 0
-          ? teams
-              .map(
-                (t, i) =>
-                  `${String(i + 1).padStart(2, '0')}. **${t.name}** ${t.verified ? '[V]' : ''} — **${t.totalPoints}** pts • ${t.wwcdCount} WWCD • ${t.totalFinishes} finishes`
-              )
-              .join('\n')
-          : 'No team profiles recorded yet.';
-
-      await interaction.reply({
-        embeds: [EmbedFactory.info(`Team Leaderboard — ${interaction.guild!.name}`, body)],
-      });
     }
   },
 };
