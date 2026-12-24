@@ -24,6 +24,7 @@ import { TicketService } from '../services/TicketService.js';
 import { VoiceStayService } from '../services/VoiceStayService.js';
 import { UserModPermissionService } from '../services/UserModPermissionService.js';
 import { SsChannelVerifyService } from '../services/SsChannelVerifyService.js';
+import { MusicService } from '../services/MusicService.js';
 import { JobScheduler } from '../schedulers/JobScheduler.js';
 import { createOcrProvider } from '../providers/ocr/index.js';
 import { SlidingWindowRateLimiter } from '../utils/rateLimiter.js';
@@ -53,6 +54,7 @@ export interface InfaServices {
   voiceStay: VoiceStayService;
   userModPerms: UserModPermissionService;
   ssChannelVerify: SsChannelVerifyService;
+  music: MusicService;
   scheduler: JobScheduler;
   rateLimiter: SlidingWindowRateLimiter;
   idempotency: IdempotencyGuard;
@@ -111,6 +113,7 @@ export class InfaClient extends Client {
       openaiApiKey: env.AI_VISION_API_KEY || env.OPENAI_API_KEY,
       geminiApiKey: env.GEMINI_API_KEY,
     });
+    const music = new MusicService({ ytCookie: env.YT_COOKIE });
 
     this.services = {
       db,
@@ -136,6 +139,7 @@ export class InfaClient extends Client {
       voiceStay,
       userModPerms,
       ssChannelVerify,
+      music,
       scheduler: undefined as unknown as JobScheduler,
       rateLimiter: new SlidingWindowRateLimiter(12, 15_000),
       idempotency: new IdempotencyGuard(15_000),

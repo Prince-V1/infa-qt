@@ -24,6 +24,7 @@ const BotEnvSchema = z.object({
   AI_VISION_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
+  YT_COOKIE: z.string().optional(),
   OCR_CONFIDENCE_THRESHOLD: z.coerce.number().min(0).max(100).default(80),
   DEFAULT_TIMEZONE: z.string().default('Asia/Kolkata'),
   NEXT_PUBLIC_APP_URL: z.string().url().optional(),

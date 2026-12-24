@@ -85,7 +85,7 @@ export const ssSetupCommand: BotCommand = {
         embeds: [
           EmbedFactory.success(
             'SS Verification System Ready',
-            `Role: <@&${res.roleId}>\n` +
+            `Roles: <@&${res.roleId}> → <@&${res.confirmedTeamRoleId}>\n` +
               `Category: <#${res.categoryId}>\n\n` +
               `• Guide (locked): <#${res.howToVerifyChannelId}>\n` +
               `• Upload SS here: <#${res.verifyHereChannelId}>\n` +

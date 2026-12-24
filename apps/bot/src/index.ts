@@ -133,6 +133,7 @@ async function bootstrap() {
     hardTimeout.unref();
 
     try {
+      client.services.music.destroyAll();
       client.services.scheduler.stop();
       await healthServer.close();
       client.destroy();
@@ -327,6 +328,10 @@ async function bootstrap() {
     // Handle all T-prefix moderation & control commands (Tallow, Tban, Tkick, Trole, Tlock, Tclear, Tjoinvc, etc.)
     const handledT = await handleAllTCommands(message, client).catch(() => false);
     if (handledT) return;
+
+    // Handle all A-prefix music commands (Aplay, A3d, Alofi, Abassboost, Anightcore, Askip, etc.)
+    const handledMusic = await client.services.music.handlePrefixCommand(message, client).catch(() => false);
+    if (handledMusic) return;
 
     // Security check: unauthorized @everyone / @here pings
     if (message.mentions.everyone) {

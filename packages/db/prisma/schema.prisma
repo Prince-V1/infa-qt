@@ -203,6 +203,7 @@ model Guild {
   tickets                  Ticket[]
   userModPermissions       UserModPermission[]
   ssVerifyProgress         SsVerifyProgress[]
+  confirmedTeams           ConfirmedTeam[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -243,13 +244,15 @@ model GuildSettings {
   securityLogChannelId   String?
   stayVoiceChannelId     String?
   reportCategoryId       String?
-  ssVerifyRoleId         String?
-  ssVerifyCategoryId     String?
-  howToVerifyChannelId   String?
+  ssVerifyRoleId          String?
+  confirmedTeamRoleId     String?
+  ssVerifyCategoryId      String?
+  howToVerifyChannelId    String?
   verifyHereChannelId     String?
   confirmedTeamsChannelId String?
   ssVerifyTargets         Json     @default("[]")
   ssVerifyRequiredCount   Int      @default(4)
+  confirmedTeamCounter    Int      @default(0)
   ownerAutoReactEnabled   Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
@@ -1009,4 +1012,21 @@ model SsVerifyProgress {
 
   @@unique([guildId, imageSha256])
   @@index([guildId, userId])
+}
+
+model ConfirmedTeam {
+  id                 String   @id @default(cuid())
+  guildId            String
+  guild              Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  teamNumber         Int
+  teamName           String
+  teamNameNormalized String
+  ownerId            String
+  messageId          String
+  createdAt          DateTime @default(now())
+
+  @@unique([guildId, teamNumber])
+  @@unique([guildId, ownerId])
+  @@unique([guildId, teamNameNormalized])
+  @@index([guildId])
 }

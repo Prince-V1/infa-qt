@@ -10,7 +10,8 @@ import {
 import { AutoReactionService } from '../src/services/AutoReactionService.js';
 import { parseTCommand } from '../src/services/ModerationActions.js';
 import { buildAllCommands } from '../src/commands/registry.js';
-import { SsChannelVerifyService, parseTargetInput } from '../src/services/SsChannelVerifyService.js';
+import { SsChannelVerifyService, matchTargetFromOcrText, parseTargetInput } from '../src/services/SsChannelVerifyService.js';
+import { parseAMusicCommand } from '../src/services/musicParser.js';
 import sharp from 'sharp';
 
 describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Security', () => {
@@ -303,5 +304,47 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     const r4 = await svc.evaluateUpload({ guildId, userId: u2, imageBuffer: s4, targets: singleTarget, messageId: 's4' });
     expect(r4.verifiedCount).toBe(4);
     expect(r4.complete).toBe(true);
+  });
+
+  it('fuzzy-matches noisy dark-mode Instagram text while rejecting unfollowed pages, and numbers Confirmed Teams sequentially', async () => {
+    const igTarget = parseTargetInput('@infaw_esports')!;
+
+    // Real dark-mode OCR misreads ("1nfaw esports", "Foliowing", "Messaqe")
+    expect(matchTargetFromOcrText(igTarget, '1nfaw esports 1.2K followers Foliowing Messaqe', 30).passes).toBe(true);
+    expect(matchTargetFromOcrText(igTarget, 'infaw.esports Followlng posts 20', 40).passes).toBe(true);
+
+    // Strictly rejects "Follow" / "Followers" without "Following"
+    expect(matchTargetFromOcrText(igTarget, 'infaw_esports 500 followers Follow Message', 95).passes).toBe(false);
+    // Rejects wrong account
+    expect(matchTargetFromOcrText(igTarget, 'someone_else 500 followers Following Message', 95).passes).toBe(false);
+
+    // Sequential Confirmed Team numbering + duplicate-owner & duplicate-name protection
+    const svc = new SsChannelVerifyService(ctx.prisma);
+    const t1 = await svc.confirmTeam({ guildId, ownerId: 'owner_a', teamName: 'TEAM ALPHA', messageId: 'cm1' });
+    expect(t1).toEqual({ alreadyConfirmed: false, duplicateTeamName: false, teamNumber: 1, teamName: 'TEAM ALPHA' });
+
+    const t1Dup = await svc.confirmTeam({ guildId, ownerId: 'owner_a', teamName: 'TEAM ALPHA 2', messageId: 'cm1b' });
+    expect(t1Dup).toEqual({ alreadyConfirmed: true, duplicateTeamName: false, teamNumber: 1, teamName: 'TEAM ALPHA' });
+
+    const dupName = await svc.confirmTeam({ guildId, ownerId: 'owner_c', teamName: '  team   alpha  ', messageId: 'cm1c' });
+    expect(dupName).toEqual({ alreadyConfirmed: false, duplicateTeamName: true, teamNumber: 1, teamName: 'TEAM ALPHA' });
+
+    const t2 = await svc.confirmTeam({ guildId, ownerId: 'owner_b', teamName: 'TEAM BRAVO', messageId: 'cm2' });
+    expect(t2).toEqual({ alreadyConfirmed: false, duplicateTeamName: false, teamNumber: 2, teamName: 'TEAM BRAVO' });
+  });
+
+  it('parses A-prefix music commands accurately without triggering on normal chat', () => {
+    expect(parseAMusicCommand('Aplay kesariya lofi')).toEqual({ name: 'play', query: 'kesariya lofi' });
+    expect(parseAMusicCommand('aplay https://youtu.be/abc123')).toEqual({ name: 'play', query: 'https://youtu.be/abc123' });
+    expect(parseAMusicCommand('A3d')).toEqual({ name: '3d' });
+    expect(parseAMusicCommand('Alofi')).toEqual({ name: 'lofi' });
+    expect(parseAMusicCommand('A8d')).toEqual({ name: '8d' });
+    expect(parseAMusicCommand('Abassboost')).toEqual({ name: 'bassboost' });
+    expect(parseAMusicCommand('Anightcore')).toEqual({ name: 'nightcore' });
+    expect(parseAMusicCommand('Anormal')).toEqual({ name: 'normal' });
+    expect(parseAMusicCommand('Avolume 80')).toEqual({ name: 'volume', level: 80 });
+    expect(parseAMusicCommand('Avolume 999')).toEqual({ name: 'volume', level: -1 });
+    expect(parseAMusicCommand('A friend asked me about scrims')).toBeNull();
+    expect(parseAMusicCommand('Always play fair')).toBeNull();
   });
 });
