@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import {
   AudioPlayerStatus,
   createAudioPlayer,
@@ -268,15 +269,14 @@ export class MusicService {
     if (jsUrls.length === 0) throw new Error('SoundCloud discover page had no asset scripts.');
 
     const ac = new AbortController();
-    const timeout = setTimeout(() => ac.abort(), 5_000);
+    const timeout = setTimeout(() => ac.abort(), 6_000);
     try {
-      const candidates = jsUrls.slice(-6).reverse();
       const found = await Promise.any(
-        candidates.map(async (u) => {
+        jsUrls.map(async (u) => {
           const jsRes = await fetch(u, { signal: ac.signal });
           if (!jsRes.ok) throw new Error(`HTTP ${jsRes.status}`);
           const js = await jsRes.text();
-          const match = js.match(/client_id[:=]"([a-zA-Z0-9]{20,40})"/);
+          const match = js.match(/client_id\s*[:=]\s*["']([a-zA-Z0-9]{20,40})["']/);
           if (!match?.[1]) throw new Error('no client_id');
           return match[1];
         })
@@ -405,13 +405,34 @@ export class MusicService {
         const t = Date.now();
         try {
           const tr = await this.resolveAudiusTrack('lofi beats', 'probe');
-          // Verify FFmpeg actually transcodes live audio on Render Linux
-          const ff = this.spawnFfmpegUrlStream(tr.streamUrl!, null, 0);
+          // Pipe Node fetch() stream into FFmpeg pipe:0 (avoids ffmpeg-static HTTPS/TLS missing libs!)
+          const res = await fetch(tr.streamUrl!, { signal: AbortSignal.timeout(7_000) });
+          if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`);
+          const nodeStream = Readable.fromWeb(res.body as unknown as WebReadableStream);
+          const ff = this.spawnFfmpegPipeStream(null, 0);
+          let stderr = '';
+          ff.stderr.on('data', (c) => { stderr = `${stderr}${c.toString()}`.slice(-240); });
+          ff.stdin.on('error', () => undefined);
+          nodeStream.on('error', () => undefined);
+          nodeStream.pipe(ff.stdin);
           const opusBytes = await new Promise<number>((resolve, reject) => {
-            const timer = setTimeout(() => { ff.kill('SIGKILL'); reject(new Error('ffmpeg timeout 7s')); }, 7_000);
-            ff.stdout.once('data', (c: Buffer) => { clearTimeout(timer); ff.kill('SIGKILL'); resolve(c.length); });
-            ff.once('error', (e) => { clearTimeout(timer); reject(e); });
-            ff.once('close', (code) => { clearTimeout(timer); reject(new Error(`ffmpeg exit ${code}`)); });
+            const timer = setTimeout(() => {
+              nodeStream.destroy();
+              ff.kill('SIGKILL');
+              reject(new Error(`ffmpeg timeout 7s stderr=${stderr.trim()}`));
+            }, 7_000);
+            ff.stdout.once('data', (c: Buffer) => {
+              clearTimeout(timer);
+              nodeStream.destroy();
+              ff.kill('SIGKILL');
+              resolve(c.length);
+            });
+            ff.once('error', (e) => { clearTimeout(timer); nodeStream.destroy(); reject(e); });
+            ff.once('close', (code, sig) => {
+              clearTimeout(timer);
+              nodeStream.destroy();
+              reject(new Error(`ffmpeg exit=${code} sig=${sig} stderr=${stderr.trim()}`));
+            });
           });
           return { ok: true, ms: Date.now() - t, title: tr.title, dur: tr.durationSec, opusBytes };
         } catch (err) {
@@ -738,8 +759,7 @@ export class MusicService {
     return filters.length > 0 ? filters.join(',') : null;
   }
 
-  private spawnFfmpegUrlStream(
-    streamUrl: string,
+  private spawnFfmpegPipeStream(
     filterGraph: string | null,
     startTimeMs = 0
   ): ChildProcessWithoutNullStreams {
@@ -748,19 +768,15 @@ export class MusicService {
       '-hide_banner',
       '-loglevel',
       'error',
-      '-reconnect',
-      '1',
-      '-reconnect_streamed',
-      '1',
-      '-reconnect_delay_max',
-      '5',
-      ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
       '-probesize',
       '32k',
       '-analyzeduration',
       '0',
+      '-fflags',
+      'nobuffer',
       '-i',
-      streamUrl,
+      'pipe:0',
+      ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
       '-vn',
       ...(filterGraph ? ['-af', filterGraph] : []),
       '-c:a',
@@ -803,11 +819,60 @@ export class MusicService {
   }> {
     const filterGraph = this.buildFilterGraph(params.filter, params.volume);
 
-    // Direct CDN MP3/HLS path for SoundCloud & Audius (fast, zero YouTube bot-checks!)
+    // Direct CDN MP3/HLS path for SoundCloud & Audius piped via Node fetch -> FFmpeg pipe:0
     if ((params.track.source === 'soundcloud' || params.track.source === 'audius') && params.track.streamUrl) {
       const tStream = Date.now();
-      const ffmpeg = this.spawnFfmpegUrlStream(params.track.streamUrl, filterGraph, params.startTimeMs ?? 0);
+      const isHls = params.track.streamUrl.includes('.m3u8');
+      let sourceStream: NodeJS.ReadableStream | null = null;
+      let ffmpeg: ChildProcessWithoutNullStreams;
+
+      if (isHls) {
+        ffmpeg = spawn(
+          this.ffmpegPath,
+          [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            ...(params.startTimeMs && params.startTimeMs > 1000
+              ? ['-ss', String(Math.floor(params.startTimeMs / 1000))]
+              : []),
+            '-i',
+            params.track.streamUrl,
+            '-vn',
+            ...(filterGraph ? ['-af', filterGraph] : []),
+            '-c:a',
+            'libopus',
+            '-b:a',
+            '128k',
+            '-compression_level',
+            '0',
+            '-ar',
+            '48000',
+            '-ac',
+            '2',
+            '-f',
+            'ogg',
+            'pipe:1',
+          ],
+          { stdio: ['pipe', 'pipe', 'pipe'] }
+        );
+      } else {
+        const res = await fetch(params.track.streamUrl, { signal: AbortSignal.timeout(8_000) });
+        if (!res.ok || !res.body) {
+          throw new Error(`${params.track.source} stream HTTP ${res.status}`);
+        }
+        sourceStream = Readable.fromWeb(res.body as unknown as WebReadableStream);
+        ffmpeg = this.spawnFfmpegPipeStream(filterGraph, params.startTimeMs ?? 0);
+        sourceStream.on('error', () => undefined);
+        ffmpeg.stdin.on('error', () => undefined);
+        sourceStream.pipe(ffmpeg.stdin);
+      }
+
       const bufferedOut = new PassThrough();
+      let stderr = '';
+      ffmpeg.stderr.on('data', (c) => {
+        stderr = `${stderr}${c.toString()}`.slice(-240);
+      });
 
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -832,11 +897,11 @@ export class MusicService {
           clearTimeout(timer);
           reject(err);
         });
-        ffmpeg.once('close', (code) => {
+        ffmpeg.once('close', (code, sig) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          reject(new Error(`Audio engine exited (${code ?? 'null'}) on ${params.track.source} stream.`));
+          reject(new Error(`Audio engine exit=${code} sig=${sig} ${stderr.trim()}`));
         });
       });
 
@@ -846,7 +911,7 @@ export class MusicService {
       });
       return {
         resource,
-        sourceStream: null,
+        sourceStream,
         ffmpeg,
         formatLabel: `${params.track.source}:opus@128k`,
         mode: 'ffmpeg-libopus',
