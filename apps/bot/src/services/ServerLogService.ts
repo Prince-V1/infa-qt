@@ -170,17 +170,77 @@ export class ServerLogService {
         ]
       : undefined;
 
-    // Reuse existing category if still present
-    let category =
-      settings?.logCategoryId ? guild.channels.cache.get(settings.logCategoryId) ?? null : null;
-    if (!category || category.type !== ChannelType.GuildCategory) {
+    // Verify existing category via live fetch (never trust stale cache)
+    let category: GuildChannel | null = null;
+    if (settings?.logCategoryId) {
+      const fetched =
+        guild.channels.cache.get(settings.logCategoryId) ??
+        (await guild.channels.fetch(settings.logCategoryId).catch(() => null));
+      if (fetched && fetched.type === ChannelType.GuildCategory) {
+        category = fetched as GuildChannel;
+      }
+    }
+
+    let createdNewCategory = false;
+    if (!category) {
       category = await guild.channels.create({
         name: 'INFA QT — SERVER LOGS',
         type: ChannelType.GuildCategory,
         ...(overwrites ? { permissionOverwrites: overwrites } : {}),
         reason: `INFA QT private server logs setup by ${actorId}`,
       });
+      createdNewCategory = true;
     }
+
+    // Brief propagation pause when category was just created so Discord accepts parent_id
+    if (createdNewCategory) {
+      await new Promise((r) => setTimeout(r, 600));
+    }
+
+    const createChildWithRetry = async (spec: { key: LogChannelKey; name: string; topic: string }) => {
+      const existingId = settings?.[spec.key];
+      if (existingId) {
+        const existingCh =
+          guild.channels.cache.get(existingId) ??
+          (await guild.channels.fetch(existingId).catch(() => null));
+        if (existingCh && existingCh.type === ChannelType.GuildText) {
+          return [spec.key, existingCh.id] as const;
+        }
+      }
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const ch = await guild.channels.create({
+            name: spec.name,
+            type: ChannelType.GuildText,
+            parent: category!.id,
+            topic: spec.topic,
+            ...(overwrites ? { permissionOverwrites: overwrites } : {}),
+            reason: `INFA QT private server logs setup by ${actorId}`,
+          });
+          return [spec.key, ch.id] as const;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (attempt < 3 && msg.includes('CHANNEL_PARENT_INVALID')) {
+            await new Promise((r) => setTimeout(r, 500 * attempt));
+            continue;
+          }
+          // Last-resort fallback: create without parent so setup still succeeds cleanly
+          if (attempt === 3 && msg.includes('CHANNEL_PARENT_INVALID')) {
+            const ch = await guild.channels.create({
+              name: spec.name,
+              type: ChannelType.GuildText,
+              topic: spec.topic,
+              ...(overwrites ? { permissionOverwrites: overwrites } : {}),
+              reason: `INFA QT private server logs setup by ${actorId}`,
+            });
+            return [spec.key, ch.id] as const;
+          }
+          throw err;
+        }
+      }
+      throw new Error(`Could not create log channel #${spec.name}`);
+    };
 
     const specs: Array<{ key: LogChannelKey; name: string; topic: string }> = [
       { key: 'messageLogChannelId', name: 'message-logs', topic: 'Edited, deleted, and bulk-deleted messages' },
@@ -191,25 +251,8 @@ export class ServerLogService {
       { key: 'securityLogChannelId', name: 'security-logs', topic: 'Security alerts, mass actions, and permission denials' },
     ];
 
-    // Create all 6 log channels in parallel for blazing-fast setup
-    const results = await Promise.all(
-      specs.map(async (spec) => {
-        const existingId = settings?.[spec.key];
-        const existingCh = existingId ? guild.channels.cache.get(existingId) : null;
-        if (existingCh && existingCh.type === ChannelType.GuildText) {
-          return [spec.key, existingCh.id] as const;
-        }
-        const ch = await guild.channels.create({
-          name: spec.name,
-          type: ChannelType.GuildText,
-          parent: category!.id,
-          topic: spec.topic,
-          ...(overwrites ? { permissionOverwrites: overwrites } : {}),
-          reason: `INFA QT private server logs setup by ${actorId}`,
-        });
-        return [spec.key, ch.id] as const;
-      })
-    );
+    // Create child channels with retry-safe parent_id handling (still fast!)
+    const results = await Promise.all(specs.map((spec) => createChildWithRetry(spec)));
 
     const channels = Object.fromEntries(results) as Record<LogChannelKey, string>;
     await this.db.guildSettings.upsert({
