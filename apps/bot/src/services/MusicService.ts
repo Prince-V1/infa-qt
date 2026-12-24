@@ -86,9 +86,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+export type MusicSource = 'youtube' | 'soundcloud' | 'audius';
+
 export interface MusicTrack {
+  source: MusicSource;
   title: string;
   url: string;
+  streamUrl?: string; // resolved direct MP3/HLS URL for soundcloud/audius
   author: string;
   durationSec: number;
   thumbnailUrl?: string;
@@ -133,7 +137,22 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+interface SoundCloudTrackRaw {
+  title?: string;
+  permalink_url?: string;
+  duration?: number;
+  artwork_url?: string;
+  user?: { username?: string };
+  media?: {
+    transcodings?: Array<{
+      url?: string;
+      format?: { protocol?: string; mime_type?: string };
+    }>;
+  };
+}
+
 const CACHE_TTL_MS = 5 * 60_000;
+const SC_CLIENT_ID_TTL_MS = 6 * 60 * 60_000;
 
 export class MusicService {
   private readonly ytdl: Ytdl;
@@ -143,94 +162,26 @@ export class MusicService {
   private readonly searchCache = new Map<string, CacheEntry<MusicTrack>>();
   private readonly infoCache = new Map<string, CacheEntry<{ info: VideoInfo; format: VideoFormat }>>();
 
+  private scClientId: { value: string; expiresAt: number } | null = null;
   private lastStep = 'idle';
   private lastTimingsMs: Record<string, number> = {};
   private lastFormat: string | null = null;
   private lastMode: string | null = null;
   private lastGlobalError: string | null = null;
   private lastUpdatedAt: string | null = null;
-
   private lastProbeAt = 0;
   private lastProbeResult: unknown = null;
 
   constructor(options?: { ytCookie?: string }) {
     const cookie = options?.ytCookie?.trim();
     this.ytCookieConfigured = Boolean(cookie);
-    // Avoid spawning BotGuard child worker on Render Free (0.1 vCPU) when no cookie is provided;
-    // VisionOS needs no player.js solve or PO token for fast direct WebM/Opus streams.
     this.ytdl = new Ytdl({
-      timeoutMs: 10_000,
-      clients: cookie
-        ? [Client.VisionOS, Client.WebEmbedded, Client.Tv]
-        : [Client.VisionOS, Client.WebEmbedded, Client.Tv],
+      timeoutMs: 9_000,
+      clients: [Client.VisionOS, Client.WebEmbedded, Client.Tv],
       getPoToken: async () => '',
       ...(cookie ? { cookie } : {}),
     });
     this.ffmpegPath = resolveFfmpegPath();
-  }
-
-  public async runLiveProbe(): Promise<unknown> {
-    if (Date.now() - this.lastProbeAt < 20_000 && this.lastProbeResult) {
-      return this.lastProbeResult;
-    }
-    this.lastProbeAt = Date.now();
-    const out: Record<string, unknown> = { at: new Date().toISOString() };
-    try {
-      const t0 = Date.now();
-      const ys = await withTimeout(ytSearchFn('kesariya'), 8_000, 'yt-search');
-      const v = ys.videos?.[0];
-      out.searchMs = Date.now() - t0;
-      out.searchTitle = v?.title ?? null;
-      if (!v?.url) {
-        out.result = 'no-search-results';
-        this.lastProbeResult = out;
-        return out;
-      }
-
-      const t1 = Date.now();
-      const info = await withTimeout(this.ytdl.getInfo(v.url), 15_000, 'getInfo');
-      out.getInfoMs = Date.now() - t1;
-      const fmt = chooseFormat(info.formats, {
-        quality: Quality.HighestAudio,
-        filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
-      });
-      out.format = `${fmt.itag}:${fmt.container}/${fmt.audioCodec ?? '?'}@${fmt.audioBitrate ?? '?'}k (${fmt.client})`;
-
-      const t2 = Date.now();
-      const s = this.ytdl.download(info, { format: fmt });
-      const firstBytes = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          s.destroy();
-          reject(new Error('first-chunk timeout 8s'));
-        }, 8_000);
-        s.once('data', (c: Buffer) => {
-          clearTimeout(timer);
-          s.destroy();
-          resolve(c.length);
-        });
-        s.once('error', (e) => {
-          clearTimeout(timer);
-          reject(e);
-        });
-      });
-      out.firstChunkMs = Date.now() - t2;
-      out.firstBytes = firstBytes;
-      out.result = 'ok';
-    } catch (err) {
-      out.result = 'fail';
-      out.error = err instanceof Error ? err.message : String(err);
-      if (YtdlError.is(err)) {
-        out.code = err.code;
-        out.attempts = err.attempts.map((a) => ({
-          client: a.client,
-          step: a.step,
-          code: a.code,
-          reason: a.reason.slice(0, 120),
-        }));
-      }
-    }
-    this.lastProbeResult = out;
-    return out;
   }
 
   public getStatusSnapshot(): MusicStatusSnapshot {
@@ -254,7 +205,10 @@ export class MusicService {
     }
   }
 
-  private recordStatus(step: string, patch?: { error?: string | null; format?: string; mode?: string; timings?: Record<string, number> }): void {
+  private recordStatus(
+    step: string,
+    patch?: { error?: string | null; format?: string; mode?: string; timings?: Record<string, number> }
+  ): void {
     this.lastStep = step;
     this.lastUpdatedAt = new Date().toISOString();
     if (patch?.error !== undefined) this.lastGlobalError = patch.error;
@@ -274,7 +228,7 @@ export class MusicService {
     const raw = err instanceof Error ? err.message : String(err);
     const isBotCheck = /sign in|bot|403|forbidden|blocked|login|not a bot/i.test(raw);
     if (isBotCheck) {
-      return `${raw.slice(0, 260)}\n\n*YouTube blocked playback from this cloud server IP. Admins can set \`YT_COOKIE\` on Render to fix YouTube bot checks.*`;
+      return `${raw.slice(0, 260)}\n\n*YouTube blocked this cloud server IP. Try a song name (uses fast SoundCloud/Audius fallback), or set \`YT_COOKIE\` on Render.*`;
     }
     return raw.slice(0, 320);
   }
@@ -295,6 +249,174 @@ export class MusicService {
       if (oldest) map.delete(oldest);
     }
     map.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+  }
+
+  // ---- SoundCloud public resolver (fast & reliable on datacenter IPs like Render Frankfurt) ----
+  private async getSoundCloudClientId(): Promise<string> {
+    if (this.scClientId && this.scClientId.expiresAt > Date.now()) {
+      return this.scClientId.value;
+    }
+    const htmlRes = await fetch('https://soundcloud.com/discover', {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!htmlRes.ok) throw new Error(`SoundCloud discover HTTP ${htmlRes.status}`);
+    const html = await htmlRes.text();
+    const jsUrls = [...html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)].map(
+      (m) => m[1]!
+    );
+    for (const u of jsUrls.slice(-6).reverse()) {
+      const jsRes = await fetch(u, { signal: AbortSignal.timeout(5_000) });
+      if (!jsRes.ok) continue;
+      const js = await jsRes.text();
+      const match = js.match(/client_id:"([a-zA-Z0-9]{20,40})"/);
+      if (match?.[1]) {
+        this.scClientId = { value: match[1], expiresAt: Date.now() + SC_CLIENT_ID_TTL_MS };
+        return match[1];
+      }
+    }
+    throw new Error('Could not obtain SoundCloud public client_id.');
+  }
+
+  private async resolveSoundCloudTrack(query: string, requestedById: string): Promise<MusicTrack> {
+    const clientId = await this.getSoundCloudClientId();
+    const sr = await fetch(
+      `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(query)}&limit=5&client_id=${clientId}`,
+      { signal: AbortSignal.timeout(6_000) }
+    );
+    if (!sr.ok) throw new Error(`SoundCloud search HTTP ${sr.status}`);
+    const data = (await sr.json()) as { collection?: SoundCloudTrackRaw[] };
+    const candidates = (data.collection ?? []).filter((t) =>
+      t.media?.transcodings?.some(
+        (x) =>
+          (x.format?.protocol === 'progressive' || x.format?.protocol === 'hls') &&
+          x.url &&
+          !x.url.includes('preview')
+      )
+    );
+    const picked = candidates[0] ?? (data.collection ?? []).find((t) => t.media?.transcodings?.length);
+    if (!picked) throw new Error(`No SoundCloud results for "${query}".`);
+
+    const transcoding =
+      picked.media?.transcodings?.find((x) => x.format?.protocol === 'progressive' && !x.url?.includes('preview')) ??
+      picked.media?.transcodings?.find((x) => x.format?.protocol === 'hls' && !x.url?.includes('preview')) ??
+      picked.media?.transcodings?.[0];
+    if (!transcoding?.url) throw new Error('SoundCloud track has no playable stream.');
+
+    const streamInfoRes = await fetch(`${transcoding.url}?client_id=${clientId}`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!streamInfoRes.ok) throw new Error(`SoundCloud stream HTTP ${streamInfoRes.status}`);
+    const streamInfo = (await streamInfoRes.json()) as { url?: string };
+    if (!streamInfo.url) throw new Error('SoundCloud returned empty stream URL.');
+
+    return {
+      source: 'soundcloud',
+      title: picked.title ?? query,
+      url: picked.permalink_url ?? streamInfo.url,
+      streamUrl: streamInfo.url,
+      author: picked.user?.username ?? 'SoundCloud',
+      durationSec: Math.round((picked.duration ?? 0) / 1000),
+      thumbnailUrl: picked.artwork_url ?? undefined,
+      requestedById,
+    };
+  }
+
+  // ---- Audius official open API fallback (zero auth, direct MP3 CDN) ----
+  private async resolveAudiusTrack(query: string, requestedById: string): Promise<MusicTrack> {
+    const res = await fetch(
+      `https://discoveryprovider.audius.co/v1/tracks/search?query=${encodeURIComponent(query)}&limit=3&app_name=infa-qt`,
+      { signal: AbortSignal.timeout(6_000) }
+    );
+    if (!res.ok) throw new Error(`Audius search HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      data?: Array<{
+        id?: string;
+        title?: string;
+        duration?: number;
+        permalink?: string;
+        user?: { name?: string };
+        artwork?: Record<string, string>;
+      }>;
+    };
+    const tr = data.data?.[0];
+    if (!tr?.id) throw new Error(`No Audius results for "${query}".`);
+    return {
+      source: 'audius',
+      title: tr.title ?? query,
+      url: tr.permalink ? `https://audius.co${tr.permalink}` : `https://audius.co/track/${tr.id}`,
+      streamUrl: `https://discoveryprovider.audius.co/v1/tracks/${tr.id}/stream?app_name=infa-qt`,
+      author: tr.user?.name ?? 'Audius',
+      durationSec: tr.duration ?? 0,
+      thumbnailUrl: tr.artwork?.['480x480'] ?? tr.artwork?.['150x150'],
+      requestedById,
+    };
+  }
+
+  // ---- Live probe used by /diag/music?probe=1 to test all 3 sources on Render's real IP ----
+  public async runLiveProbe(): Promise<unknown> {
+    if (Date.now() - this.lastProbeAt < 15_000 && this.lastProbeResult) {
+      return this.lastProbeResult;
+    }
+    this.lastProbeAt = Date.now();
+    const out: Record<string, unknown> = { at: new Date().toISOString() };
+
+    const [scProbe, audiusProbe, ytProbe] = await Promise.all([
+      (async () => {
+        const t = Date.now();
+        try {
+          const tr = await this.resolveSoundCloudTrack('kesariya', 'probe');
+          return { ok: true, ms: Date.now() - t, title: tr.title, dur: tr.durationSec, hasUrl: Boolean(tr.streamUrl) };
+        } catch (err) {
+          return { ok: false, ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) };
+        }
+      })(),
+      (async () => {
+        const t = Date.now();
+        try {
+          const tr = await this.resolveAudiusTrack('lofi beats', 'probe');
+          return { ok: true, ms: Date.now() - t, title: tr.title, dur: tr.durationSec };
+        } catch (err) {
+          return { ok: false, ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) };
+        }
+      })(),
+      (async () => {
+        const t = Date.now();
+        try {
+          const ys = await withTimeout(ytSearchFn('kesariya'), 6_000, 'yt-search');
+          const first = ys.videos?.[0];
+          if (!first?.url) return { ok: false, ms: Date.now() - t, error: 'no search results' };
+          const info = await this.ytdl.getInfo(first.url, { signal: AbortSignal.timeout(7_000) });
+          const fmt = chooseFormat(info.formats, {
+            quality: Quality.HighestAudio,
+            filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
+          });
+          return { ok: true, ms: Date.now() - t, fmt: `${fmt.itag}:${fmt.container}/${fmt.audioCodec ?? '?'}` };
+        } catch (err) {
+          const res: Record<string, unknown> = {
+            ok: false,
+            ms: Date.now() - t,
+            error: err instanceof Error ? err.message : String(err),
+          };
+          if (YtdlError.is(err)) {
+            res.code = err.code;
+            res.attempts = err.attempts.map((a) => ({
+              client: a.client,
+              step: a.step,
+              code: a.code,
+              reason: a.reason.slice(0, 100),
+            }));
+          }
+          return res;
+        }
+      })(),
+    ]);
+
+    out.soundcloud = scProbe;
+    out.audius = audiusProbe;
+    out.youtube = ytProbe;
+    this.lastProbeResult = out;
+    return out;
   }
 
   private getOrCreateState(guild: Guild, voiceChannelId: string, textChannelId: string): GuildMusicState {
@@ -448,6 +570,70 @@ export class MusicService {
     return connection!;
   }
 
+  private async resolveYouTubeTrack(query: string, requestedById: string): Promise<MusicTrack> {
+    const isUrl = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(query);
+    if (isUrl) {
+      const info = await this.ytdl.getInfo(query, { signal: AbortSignal.timeout(9_000) });
+      const format = chooseFormat(info.formats, {
+        quality: Quality.HighestAudio,
+        filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
+      });
+      this.setCached(this.infoCache, info.videoDetails.url ?? query, { info, format });
+      const thumbs = info.videoDetails.thumbnails;
+      return {
+        source: 'youtube',
+        title: info.videoDetails.title,
+        url: info.videoDetails.url ?? query,
+        author: info.videoDetails.author?.name ?? 'YouTube',
+        durationSec: Number(info.videoDetails.lengthSeconds ?? 0),
+        thumbnailUrl: thumbs?.[thumbs.length - 1]?.url,
+        requestedById,
+      };
+    }
+
+    let found: MusicTrack | null = null;
+    try {
+      const ys = await withTimeout(ytSearchFn(query), 6_000, 'YouTube search');
+      const v = ys.videos?.[0];
+      if (v?.url) {
+        found = {
+          source: 'youtube',
+          title: v.title,
+          url: v.url,
+          author: v.author?.name ?? 'YouTube',
+          durationSec: v.seconds ?? 0,
+          thumbnailUrl: v.thumbnail,
+          requestedById,
+        };
+      }
+    } catch {
+      // Fallback to ytdl search
+    }
+
+    if (!found) {
+      const results = await this.ytdl.search(query, {
+        type: SearchType.Video,
+        limit: 1,
+        signal: AbortSignal.timeout(7_000),
+      });
+      const first = results[0];
+      if (!first) throw new Error(`No YouTube results for "${query}".`);
+      found = {
+        source: 'youtube',
+        title: first.title,
+        url: first.url,
+        author: first.author?.name ?? 'YouTube',
+        durationSec: first.lengthSeconds ?? 0,
+        thumbnailUrl: first.thumbnails?.[first.thumbnails.length - 1]?.url,
+        requestedById,
+      };
+    }
+
+    // Verify YouTube actually allows streaming from this IP BEFORE committing to it
+    await this.getPlayableInfo(found.url, false);
+    return found;
+  }
+
   public async resolveTrack(query: string, requestedById: string): Promise<MusicTrack> {
     const trimmed = query.trim();
     const cacheKey = trimmed.toLowerCase();
@@ -456,69 +642,35 @@ export class MusicService {
       return { ...cached, requestedById };
     }
 
-    const isUrl = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed);
-    let track: MusicTrack;
+    const isYtUrl = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed);
+    const errors: string[] = [];
 
-    if (isUrl) {
-      const info = await withTimeout(this.ytdl.getInfo(trimmed), 12_000, 'YouTube video lookup');
-      const format = chooseFormat(info.formats, {
-        quality: Quality.HighestAudio,
-        filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
-      });
-      this.setCached(this.infoCache, info.videoDetails.url ?? trimmed, { info, format });
-      const thumbs = info.videoDetails.thumbnails;
-      track = {
-        title: info.videoDetails.title,
-        url: info.videoDetails.url ?? trimmed,
-        author: info.videoDetails.author?.name ?? 'YouTube',
-        durationSec: Number(info.videoDetails.lengthSeconds ?? 0),
-        thumbnailUrl: thumbs?.[thumbs.length - 1]?.url,
-        requestedById,
-      };
-    } else {
-      let found: MusicTrack | null = null;
-      // Primary: fast yt-search (skips slow InnerTube/PO warmup)
+    const order: Array<() => Promise<MusicTrack>> = isYtUrl
+      ? [() => this.resolveYouTubeTrack(trimmed, requestedById)]
+      : this.ytCookieConfigured
+        ? [
+            () => this.resolveYouTubeTrack(trimmed, requestedById),
+            () => this.resolveSoundCloudTrack(trimmed, requestedById),
+            () => this.resolveAudiusTrack(trimmed, requestedById),
+          ]
+        : [
+            // On cloud hosts without YT_COOKIE, SoundCloud avoids YouTube datacenter bot-checks & hangs!
+            () => this.resolveSoundCloudTrack(trimmed, requestedById),
+            () => this.resolveYouTubeTrack(trimmed, requestedById),
+            () => this.resolveAudiusTrack(trimmed, requestedById),
+          ];
+
+    for (const attempt of order) {
       try {
-        const ys = await withTimeout(ytSearchFn(trimmed), 8_000, 'YouTube search');
-        const v = ys.videos?.[0];
-        if (v && v.url) {
-          found = {
-            title: v.title,
-            url: v.url,
-            author: v.author?.name ?? 'YouTube',
-            durationSec: v.seconds ?? 0,
-            thumbnailUrl: v.thumbnail,
-            requestedById,
-          };
-        }
-      } catch {
-        // Fallback to ytdl.search()
+        const track = await attempt();
+        this.setCached(this.searchCache, cacheKey, track);
+        return track;
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
       }
-
-      if (!found) {
-        const results = await withTimeout(
-          this.ytdl.search(trimmed, { type: SearchType.Video, limit: 1 }),
-          10_000,
-          'YouTube search'
-        );
-        const first = results[0];
-        if (!first) {
-          throw new Error(`No YouTube results found for **"${trimmed}"**.`);
-        }
-        found = {
-          title: first.title,
-          url: first.url,
-          author: first.author?.name ?? 'YouTube',
-          durationSec: first.lengthSeconds ?? 0,
-          thumbnailUrl: first.thumbnails?.[first.thumbnails.length - 1]?.url,
-          requestedById,
-        };
-      }
-      track = found;
     }
 
-    this.setCached(this.searchCache, cacheKey, track);
-    return track;
+    throw new Error(errors.join(' | ').slice(0, 320) || `No playable stream found for "${trimmed}".`);
   }
 
   private async getPlayableInfo(url: string, forceRefresh = false): Promise<{ info: VideoInfo; format: VideoFormat }> {
@@ -527,7 +679,7 @@ export class MusicService {
       if (cached) return cached;
     }
 
-    const info = await withTimeout(this.ytdl.getInfo(url), 10_000, 'YouTube stream lookup');
+    const info = await this.ytdl.getInfo(url, { signal: AbortSignal.timeout(8_000) });
     const format = chooseFormat(info.formats, {
       quality: Quality.HighestAudio,
       filter: [{ container: 'webm', audioCodec: 'opus' }, { hasAudio: true }],
@@ -537,40 +689,136 @@ export class MusicService {
     return entry;
   }
 
-  private buildFilterGraph(state: GuildMusicState): string | null {
+  private buildFilterGraph(filter: AudioFilterMode, volume: number): string | null {
     const filters: string[] = [];
-    const modeFilter = AUDIO_FILTER_ARGS[state.filter];
+    const modeFilter = AUDIO_FILTER_ARGS[filter];
     if (modeFilter) filters.push(modeFilter);
-    if (Math.abs(state.volume - 1.0) > 0.01) {
-      filters.push(`volume=${state.volume.toFixed(2)}`);
-    }
+    if (Math.abs(volume - 1.0) > 0.01) filters.push(`volume=${volume.toFixed(2)}`);
     return filters.length > 0 ? filters.join(',') : null;
   }
 
-  /**
-   * Builds the fastest, lowest-CPU audio resource:
-   * - Normal mode (100% volume, WebM Opus format): direct zero-reencode StreamType.WebmOpus passthrough!
-   * - Filtered/volume mode (3D, 8D, Lo-Fi, BassBoost, Nightcore): FFmpeg low-latency libopus -> StreamType.OggOpus.
-   */
+  private spawnFfmpegUrlStream(
+    streamUrl: string,
+    filterGraph: string | null,
+    startTimeMs = 0
+  ): ChildProcessWithoutNullStreams {
+    const seekSec = startTimeMs > 1000 ? Math.floor(startTimeMs / 1000) : 0;
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '5',
+      ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
+      '-probesize',
+      '32k',
+      '-analyzeduration',
+      '0',
+      '-i',
+      streamUrl,
+      '-vn',
+      ...(filterGraph ? ['-af', filterGraph] : []),
+      '-c:a',
+      'libopus',
+      '-b:a',
+      '128k',
+      '-application',
+      'audio',
+      '-vbr',
+      'on',
+      '-compression_level',
+      '0',
+      '-frame_duration',
+      '20',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      '-f',
+      'ogg',
+      'pipe:1',
+    ];
+    return spawn(this.ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  }
+
   public async createStreamResource(params: {
-    url: string;
+    track: MusicTrack;
     filter: AudioFilterMode;
     volume: number;
     startTimeMs?: number;
     forceRefreshInfo?: boolean;
   }): Promise<{
     resource: AudioResource;
-    sourceStream: NodeJS.ReadableStream;
+    sourceStream: NodeJS.ReadableStream | null;
     ffmpeg: ChildProcessWithoutNullStreams | null;
     formatLabel: string;
     mode: 'direct-webm-opus' | 'ffmpeg-libopus';
     infoMs: number;
     firstChunkMs: number;
   }> {
+    const filterGraph = this.buildFilterGraph(params.filter, params.volume);
+
+    // Direct CDN MP3/HLS path for SoundCloud & Audius (fast, zero YouTube bot-checks!)
+    if ((params.track.source === 'soundcloud' || params.track.source === 'audius') && params.track.streamUrl) {
+      const tStream = Date.now();
+      const ffmpeg = this.spawnFfmpegUrlStream(params.track.streamUrl, filterGraph, params.startTimeMs ?? 0);
+      const bufferedOut = new PassThrough();
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          ffmpeg.kill('SIGKILL');
+          reject(new Error(`Timed out buffering ${params.track.source} audio (8s).`));
+        }, 8_000);
+
+        ffmpeg.stdout.once('data', (chunk: Buffer) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          bufferedOut.write(chunk);
+          ffmpeg.stdout.pipe(bufferedOut);
+          resolve();
+        });
+        ffmpeg.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        });
+        ffmpeg.once('close', (code) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`Audio engine exited (${code ?? 'null'}) on ${params.track.source} stream.`));
+        });
+      });
+
+      const resource = createAudioResource(bufferedOut, {
+        inputType: StreamType.OggOpus,
+        inlineVolume: false,
+      });
+      return {
+        resource,
+        sourceStream: null,
+        ffmpeg,
+        formatLabel: `${params.track.source}:opus@128k`,
+        mode: 'ffmpeg-libopus',
+        infoMs: 0,
+        firstChunkMs: Date.now() - tStream,
+      };
+    }
+
+    // YouTube path: direct zero-reencode WebM/Opus when normal mode, FFmpeg libopus when filtered
     const tInfo = Date.now();
-    const { info, format } = await this.getPlayableInfo(params.url, params.forceRefreshInfo);
+    const { info, format } = await this.getPlayableInfo(params.track.url, params.forceRefreshInfo);
     const infoMs = Date.now() - tInfo;
-    const formatLabel = `${format.itag}:${format.container}/${format.audioCodec ?? '?'}@${format.audioBitrate ?? '?'}k`;
+    const formatLabel = `youtube:${format.itag}:${format.container}/${format.audioCodec ?? '?'}@${format.audioBitrate ?? '?'}k`;
 
     const tStream = Date.now();
     const sourceStream = this.ytdl.download(info, {
@@ -578,7 +826,6 @@ export class MusicService {
       ...(params.startTimeMs && params.startTimeMs > 1000 ? { startTimeMs: params.startTimeMs } : {}),
     });
 
-    // Verify first audio chunk arrives cleanly before reporting Now Playing (10s cap)
     const buffered = new PassThrough();
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -587,8 +834,8 @@ export class MusicService {
         settled = true;
         cleanup();
         sourceStream.destroy();
-        reject(new Error('Timed out waiting for YouTube audio stream (10s).'));
-      }, 10_000);
+        reject(new Error('Timed out waiting for YouTube audio stream (8s).'));
+      }, 8_000);
 
       const onData = (chunk: Buffer) => {
         if (settled) return;
@@ -623,12 +870,6 @@ export class MusicService {
     });
     const firstChunkMs = Date.now() - tStream;
 
-    const filterList: string[] = [];
-    const modeFilter = AUDIO_FILTER_ARGS[params.filter];
-    if (modeFilter) filterList.push(modeFilter);
-    if (Math.abs(params.volume - 1.0) > 0.01) filterList.push(`volume=${params.volume.toFixed(2)}`);
-    const filterGraph = filterList.length > 0 ? filterList.join(',') : null;
-
     const canPassthrough =
       !filterGraph &&
       format.container === 'webm' &&
@@ -650,7 +891,6 @@ export class MusicService {
       };
     }
 
-    // Fast low-latency FFmpeg libopus path for 3D / 8D / Lo-Fi / BassBoost / Nightcore / custom volume
     const ffmpegArgs = [
       '-hide_banner',
       '-loglevel',
@@ -708,37 +948,23 @@ export class MusicService {
     guild: Guild,
     state: GuildMusicState,
     track: MusicTrack,
-    startTimeMs = 0,
-    retried = false
+    startTimeMs = 0
   ): Promise<{ formatLabel: string; mode: string; infoMs: number; firstChunkMs: number }> {
     const gen = ++state.loadGen;
     this.killCurrentProcesses(state);
     state.lastError = null;
     this.recordStatus('buffering', { error: null });
 
-    let built: Awaited<ReturnType<MusicService['createStreamResource']>>;
-    try {
-      built = await this.createStreamResource({
-        url: track.url,
-        filter: state.filter,
-        volume: state.volume,
-        startTimeMs,
-        forceRefreshInfo: retried,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      // Do NOT double-wait on hard timeouts or YouTube bot-checks
-      const noRetry = /timed out|bot|sign in|403|blocked/i.test(msg);
-      if (!retried && !noRetry) {
-        return this.playTrack(guild, state, track, startTimeMs, true);
-      }
-      throw err;
-    }
+    const built = await this.createStreamResource({
+      track,
+      filter: state.filter,
+      volume: state.volume,
+      startTimeMs,
+    });
 
-    // Abort if another Aplay/Astop replaced this load while waiting
     if (state.loadGen !== gen) {
       try {
-        if ('destroy' in built.sourceStream && typeof built.sourceStream.destroy === 'function') {
+        if (built.sourceStream && 'destroy' in built.sourceStream && typeof built.sourceStream.destroy === 'function') {
           built.sourceStream.destroy();
         }
         built.ffmpeg?.kill('SIGKILL');
@@ -761,12 +987,12 @@ export class MusicService {
     state.trackStartedAtMs = Date.now();
     state.pausedAtMs = null;
 
-    built.sourceStream.on('error', (err) => {
-      state.lastError = `Stream: ${err.message}`;
-      this.recordStatus('stream-error', { error: state.lastError });
-      // eslint-disable-next-line no-console
-      console.warn('[music] stream error', err.message);
-    });
+    if (built.sourceStream) {
+      built.sourceStream.on('error', (err) => {
+        state.lastError = `Stream: ${err.message}`;
+        this.recordStatus('stream-error', { error: state.lastError });
+      });
+    }
 
     if (built.ffmpeg) {
       const ff = built.ffmpeg;
@@ -872,7 +1098,7 @@ export class MusicService {
           EmbedFactory.info(
             'Music Commands (A Prefix)',
             [
-              '`Aplay <song / YouTube URL>` — Play or queue high-quality audio',
+              '`Aplay <song / URL>` — Play or queue high-quality audio',
               '`A3d` — 3D spatial audio effect',
               '`A8d` — 8D rotating surround effect',
               '`Alofi` — Slowed + reverb Lo-Fi chill mode',
@@ -952,35 +1178,17 @@ export class MusicService {
 
       const conn = getVoiceConnection(guild.id);
       const snap = this.getStatusSnapshot();
-      const depSnippet = generateDependencyReport().split('\n').slice(0, 18).join('\n');
-      let ytTest = 'pending';
-      try {
-        const t0 = Date.now();
-        const ys = await withTimeout(ytSearchFn('lofi beats'), 8_000, 'yt-search');
-        const first = ys.videos?.[0];
-        if (!first) {
-          ytTest = 'no search results';
-        } else {
-          const t1 = Date.now();
-          const { format } = await this.getPlayableInfo(first.url, true);
-          ytTest = `OK search=${t1 - t0}ms info=${Date.now() - t1}ms (${format.container}/${format.audioCodec ?? '?'} ${format.audioBitrate ?? '?'}kbps)`;
-        }
-      } catch (err) {
-        ytTest = `FAIL: ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`;
-      }
+      const probe = await this.runLiveProbe();
+      const depSnippet = generateDependencyReport().split('\n').slice(0, 14).join('\n');
 
       await message.reply({
         embeds: [
           EmbedFactory.info(
             'Audio Diagnostics',
             [
-              `**FFmpeg:** \`${snap.ffmpegPath}\` (exists: \`${snap.ffmpegExists}\`)`,
-              `**Voice Conn:** \`${conn?.state.status ?? 'none'}\` (selfDeaf: \`${conn?.joinConfig.selfDeaf ?? 'n/a'}\`)`,
-              `**Player:** \`${existing?.player.state.status ?? 'none'}\` • Mode: \`${snap.lastMode ?? 'n/a'}\``,
-              `**Last Step:** \`${snap.lastStep}\` • Format: \`${snap.lastFormat ?? 'n/a'}\``,
-              `**YouTube Test:** \`${ytTest}\``,
-              `**YT Cookie:** \`${snap.ytCookieConfigured ? 'set' : 'not set'}\``,
-              `**Last Error:** \`${existing?.lastError ?? snap.lastError ?? 'none'}\``,
+              `**Voice:** \`${conn?.state.status ?? 'none'}\` (selfDeaf: \`${conn?.joinConfig.selfDeaf ?? 'n/a'}\`) • **Player:** \`${existing?.player.state.status ?? 'none'}\``,
+              `**Last Step:** \`${snap.lastStep}\` • **Format:** \`${snap.lastFormat ?? 'n/a'}\` • **Error:** \`${snap.lastError ?? 'none'}\``,
+              `\`\`\`json\n${JSON.stringify(probe).slice(0, 600)}\n\`\`\``,
               `\`\`\`\n${depSnippet}\n\`\`\``,
             ].join('\n')
           ),
@@ -1009,7 +1217,6 @@ export class MusicService {
       this.recordStatus('searching', { error: null });
       const state = this.getOrCreateState(guild, memberVc.id, message.channelId);
 
-      // Kick off VC join AND YouTube search IN PARALLEL for instant startup!
       const replyPromise = message
         .reply({ embeds: [EmbedFactory.info('Starting Playback...', `Finding **${parsed.query}**`)] })
         .catch(() => null);
@@ -1027,7 +1234,7 @@ export class MusicService {
           state.queue.push(track);
           const embed = EmbedFactory.success(
             'Added to Queue',
-            `**[${track.title}](${track.url})**\nChannel: ${track.author} • Duration: \`${formatTrackDuration(track.durationSec)}\` • Position: \`#${state.queue.length}\``
+            `**[${track.title}](${track.url})**\nArtist: ${track.author} • Duration: \`${formatTrackDuration(track.durationSec)}\` • Position: \`#${state.queue.length}\``
           );
           if (searchingMsg) await searchingMsg.edit({ embeds: [embed] }).catch(() => undefined);
           else await message.reply({ embeds: [embed] }).catch(() => undefined);
@@ -1042,7 +1249,7 @@ export class MusicService {
           });
           const embed = EmbedFactory.success(
             'Now Playing',
-            `**[${track.title}](${track.url})**\nChannel: ${track.author} • Duration: \`${formatTrackDuration(track.durationSec)}\` • Effect: \`${AUDIO_FILTER_LABELS[state.filter]}\``
+            `**[${track.title}](${track.url})**\nArtist: ${track.author} • Duration: \`${formatTrackDuration(track.durationSec)}\` • Effect: \`${AUDIO_FILTER_LABELS[state.filter]}\``
           );
           if (searchingMsg) await searchingMsg.edit({ embeds: [embed] }).catch(() => undefined);
           else await message.reply({ embeds: [embed] }).catch(() => undefined);
