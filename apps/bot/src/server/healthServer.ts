@@ -67,8 +67,13 @@ export function startBotHealthServer(
     const method = req.method ?? 'GET';
 
     try {
-      if (method === 'GET' && url.pathname === '/health') {
+      if ((method === 'GET' || method === 'HEAD') && url.pathname === '/health') {
         const isReady = client.isReady();
+        if (method === 'HEAD') {
+          res.writeHead(isReady ? 200 : 503, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
         sendJson(res, isReady ? 200 : 503, {
           status: isReady ? 'ok' : 'connecting',
           service: 'infa-qt-bot',
