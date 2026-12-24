@@ -220,16 +220,57 @@ async function bootstrap() {
 
   client.on(Events.GuildRoleCreate, async (role) => {
     await syncGuildRoles(role.guild);
+    await client.services.serverLogs.logRoleChange('CREATED', role).catch(() => undefined);
   });
 
-  client.on(Events.GuildRoleUpdate, async (_oldRole, newRole) => {
+  client.on(Events.GuildRoleUpdate, async (oldRole, newRole) => {
     await syncGuildRoles(newRole.guild);
+    await client.services.serverLogs.logRoleChange('UPDATED', newRole, oldRole).catch(() => undefined);
   });
 
   client.on(Events.GuildRoleDelete, async (role) => {
     await prisma.serverRole
       .deleteMany({ where: { guildId: role.guild.id, roleId: role.id } })
       .catch(() => undefined);
+    await client.services.serverLogs.logRoleChange('DELETED', role).catch(() => undefined);
+  });
+
+  client.on(Events.ChannelCreate, async (channel) => {
+    await client.services.serverLogs.logChannelChange('CREATED', channel).catch(() => undefined);
+  });
+
+  client.on(Events.ChannelUpdate, async (oldChannel, newChannel) => {
+    await client.services.serverLogs.logChannelChange('UPDATED', newChannel, oldChannel).catch(() => undefined);
+  });
+
+  client.on(Events.ChannelDelete, async (channel) => {
+    await client.services.serverLogs.logChannelChange('DELETED', channel).catch(() => undefined);
+  });
+
+  client.on(Events.MessageDelete, async (message) => {
+    await client.services.serverLogs.logMessageDelete(message).catch(() => undefined);
+  });
+
+  client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
+    await client.services.serverLogs.logMessageEdit(oldMessage, newMessage).catch(() => undefined);
+  });
+
+  client.on(Events.MessageBulkDelete, async (messages, channel) => {
+    if ('guild' in channel && channel.guild) {
+      await client.services.serverLogs.logBulkDelete(channel.guild, channel.id, messages.size).catch(() => undefined);
+    }
+  });
+
+  client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+    await client.services.serverLogs.logVoiceState(oldState, newState).catch(() => undefined);
+  });
+
+  client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+    await client.services.serverLogs.logMemberRoleUpdate(oldMember, newMember).catch(() => undefined);
+  });
+
+  client.on(Events.GuildMemberRemove, async (member) => {
+    await client.services.serverLogs.logMemberLeave(member).catch(() => undefined);
   });
 
   client.on(Events.GuildDelete, async (guild) => {
@@ -252,6 +293,10 @@ async function bootstrap() {
 
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot || !message.guildId || !message.guild) return;
+
+    // Auto-react with 👑 when Bot Owner (or custom user) is mentioned
+    void client.services.autoReact.handleMessage(message).catch(() => undefined);
+
     const roleIds = message.member ? [...message.member.roles.cache.keys()] : [];
     const mentionCount =
       message.mentions.users.size + message.mentions.roles.size + (message.mentions.everyone ? 5 : 0);
@@ -280,6 +325,9 @@ async function bootstrap() {
   });
 
   client.on(Events.GuildMemberAdd, async (member) => {
+    // Log join + suspicious new-account / bot-add security alerts
+    void client.services.serverLogs.logMemberJoin(member).catch(() => undefined);
+
     const settings = await prisma.guildSettings
       .findUnique({ where: { guildId: member.guild.id } })
       .catch(() => null);

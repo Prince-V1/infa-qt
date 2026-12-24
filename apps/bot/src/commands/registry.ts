@@ -24,6 +24,8 @@ import { reminderCommand } from './utility/reminder.js';
 import { prefixCommand } from './utility/prefix.js';
 import { logsCommand } from './utility/logs.js';
 import { serverSettingsCommand } from './utility/serverSettings.js';
+import { serverlogsCommand } from './utility/serverlogs.js';
+import { autoreactCommand } from './utility/autoreact.js';
 import { slotCommand } from './slots/slot.js';
 import {
   verifyCommand,
@@ -73,6 +75,8 @@ export function buildAllCommands(): BotCommand[] {
     reminderCommand,
     prefixCommand,
     logsCommand,
+    serverlogsCommand,
+    autoreactCommand,
     serverSettingsCommand,
   ];
 }

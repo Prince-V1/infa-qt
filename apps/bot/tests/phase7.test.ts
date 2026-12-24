@@ -1,0 +1,85 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ensureGuildInitialized } from '@infa-qt/db';
+import { createTestDatabase, type TestDbContext } from '@infa-qt/db/test-harness';
+import {
+  formatDuration,
+  sanitizeLogText,
+  SecurityBurstDetector,
+  VoiceSessionTracker,
+} from '../src/services/ServerLogService.js';
+import { AutoReactionService } from '../src/services/AutoReactionService.js';
+import { buildAllCommands } from '../src/commands/registry.js';
+
+describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Security', () => {
+  let ctx: TestDbContext;
+  const guildId = '710000000000000001';
+  const ownerId = '710000000000000099';
+  const userId = '710000000000000002';
+
+  beforeAll(async () => {
+    ctx = await createTestDatabase();
+    await ensureGuildInitialized(ctx.prisma, guildId, 'INFA Logs Guild');
+  });
+
+  afterAll(async () => {
+    await ctx?.cleanup();
+  });
+
+  it('tracks voice join/switch/leave stay durations and formats them cleanly', () => {
+    const tracker = new VoiceSessionTracker();
+    tracker.join(guildId, userId, 'vc1', 'Lobby 1', 0);
+
+    const sw = tracker.switch(guildId, userId, 'vc2', 'Squad A', 125_000);
+    expect(sw?.previousChannelName).toBe('Lobby 1');
+    expect(sw?.previousDurationMs).toBe(125_000);
+    expect(formatDuration(sw!.previousDurationMs)).toBe('2m 5s');
+
+    const lv = tracker.leave(guildId, userId, 125_000 + 3_725_000);
+    expect(lv?.channelName).toBe('Squad A');
+    expect(formatDuration(lv!.durationMs)).toBe('1h 2m 5s');
+
+    // Leaving again returns null
+    expect(tracker.leave(guildId, userId)).toBeNull();
+  });
+
+  it('neutralizes mass-mention pings in logs and detects rapid destructive bursts', () => {
+    const safe = sanitizeLogText('Raid @everyone and @here right now!');
+    expect(safe).not.toContain('@everyone');
+    expect(safe).not.toContain('@here');
+
+    const detector = new SecurityBurstDetector();
+    expect(detector.record(guildId, userId, 'CHANNEL_DELETE', 3, 30_000, 1000).triggered).toBe(false);
+    expect(detector.record(guildId, userId, 'CHANNEL_DELETE', 3, 30_000, 5000).triggered).toBe(false);
+    expect(detector.record(guildId, userId, 'CHANNEL_DELETE', 3, 30_000, 9000).triggered).toBe(true);
+    // Spread far outside window does not trigger
+    expect(detector.record(guildId, 'other', 'ROLE_DELETE', 3, 30_000, 1000).triggered).toBe(false);
+    expect(detector.record(guildId, 'other', 'ROLE_DELETE', 3, 30_000, 50_000).triggered).toBe(false);
+  });
+
+  it('auto-reacts with crown for OWNER_ID by default, supports custom emojis and owner toggle', async () => {
+    const svc = new AutoReactionService(ctx.prisma, new Set([ownerId]));
+
+    // Default crown on owner mention
+    expect(await svc.getMatchingEmojis(guildId, [ownerId])).toEqual(['👑']);
+    expect(await svc.getMatchingEmojis(guildId, [userId])).toEqual([]);
+
+    // Custom user reaction
+    await svc.setReaction(guildId, userId, '🔥', ownerId);
+    expect(await svc.getMatchingEmojis(guildId, [ownerId, userId])).toEqual(['👑', '🔥']);
+
+    // Disable owner default crown
+    await svc.setOwnerDefaultEnabled(guildId, false);
+    expect(await svc.getMatchingEmojis(guildId, [ownerId])).toEqual([]);
+
+    // Remove custom reaction
+    expect(await svc.removeReaction(guildId, userId)).toBe(true);
+    expect(await svc.getMatchingEmojis(guildId, [userId])).toEqual([]);
+  });
+
+  it('includes /serverlogs and /autoreact in the 36-command registry', () => {
+    const names = buildAllCommands().map((c) => c.data.name);
+    expect(names.length).toBe(36);
+    expect(new Set(names).size).toBe(36);
+    expect(names).toEqual(expect.arrayContaining(['serverlogs', 'autoreact']));
+  });
+});

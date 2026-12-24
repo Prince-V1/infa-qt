@@ -18,6 +18,8 @@ import { ReportService } from '../services/ReportService.js';
 import { EsportsProfileService } from '../services/EsportsProfileService.js';
 import { AutomodService } from '../services/AutomodService.js';
 import { ReminderService } from '../services/ReminderService.js';
+import { ServerLogService } from '../services/ServerLogService.js';
+import { AutoReactionService } from '../services/AutoReactionService.js';
 import { JobScheduler } from '../schedulers/JobScheduler.js';
 import { createOcrProvider } from '../providers/ocr/index.js';
 import { SlidingWindowRateLimiter } from '../utils/rateLimiter.js';
@@ -41,6 +43,8 @@ export interface InfaServices {
   profiles: EsportsProfileService;
   automod: AutomodService;
   reminders: ReminderService;
+  serverLogs: ServerLogService;
+  autoReact: AutoReactionService;
   scheduler: JobScheduler;
   rateLimiter: SlidingWindowRateLimiter;
   idempotency: IdempotencyGuard;
@@ -58,6 +62,8 @@ export class InfaClient extends Client {
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildVoiceStates,
+        GatewayIntentBits.GuildModeration,
         GatewayIntentBits.MessageContent,
       ],
       partials: [Partials.Message, Partials.Channel, Partials.Reaction],
@@ -87,6 +93,8 @@ export class InfaClient extends Client {
     const profiles = new EsportsProfileService(db, audit);
     const automod = new AutomodService(db, audit);
     const reminders = new ReminderService(db, audit);
+    const serverLogs = new ServerLogService(db);
+    const autoReact = new AutoReactionService(db, botOwnerIds);
 
     this.services = {
       db,
@@ -106,6 +114,8 @@ export class InfaClient extends Client {
       profiles,
       automod,
       reminders,
+      serverLogs,
+      autoReact,
       scheduler: undefined as unknown as JobScheduler,
       rateLimiter: new SlidingWindowRateLimiter(12, 15_000),
       idempotency: new IdempotencyGuard(15_000),

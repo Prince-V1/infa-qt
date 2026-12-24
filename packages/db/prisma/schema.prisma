@@ -198,6 +198,7 @@ model Guild {
   verificationCampaigns    VerificationCampaign[]
   verificationSubmissions  VerificationSubmission[]
   verificationLogs         VerificationLog[]
+  autoReactions            AutoReaction[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -225,6 +226,14 @@ model GuildSettings {
   managerRoleIds         String[] @default([])
   moderatorRoleIds       String[] @default([])
   enabledModules         String[] @default([])
+  logCategoryId          String?
+  messageLogChannelId    String?
+  roleLogChannelId       String?
+  channelLogChannelId    String?
+  voiceLogChannelId      String?
+  memberLogChannelId     String?
+  securityLogChannelId   String?
+  ownerAutoReactEnabled  Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
   defaultScoringPresetId String?
@@ -899,4 +908,19 @@ model VerificationLog {
   createdAt    DateTime                @default(now())
 
   @@index([guildId, createdAt])
+}
+
+model AutoReaction {
+  id           String   @id @default(cuid())
+  guildId      String
+  guild        Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  targetUserId String
+  emoji        String
+  enabled      Boolean  @default(true)
+  createdBy    String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([guildId, targetUserId])
+  @@index([guildId, enabled])
 }

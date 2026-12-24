@@ -36,6 +36,17 @@ async function replyWithInteractionError(interaction: Interaction, client: InfaC
       },
       'Unhandled interaction error'
     );
+  } else if (err.code === 'PERMISSION_DENIED' && interaction.guild && interaction.isChatInputCommand()) {
+    void client.services.serverLogs
+      .sendLog(
+        interaction.guild,
+        'securityLogChannelId',
+        EmbedFactory.warning(
+          'Unauthorized Command Attempt',
+          `<@${interaction.user.id}> tried to execute \`/${interaction.commandName}\` without permission.`
+        )
+      )
+      .catch(() => undefined);
   }
 
   if (!interaction.isRepliable()) return;
