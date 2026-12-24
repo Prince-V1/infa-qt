@@ -104,30 +104,76 @@ export function formatTargetsList(targets: SsVerifyTarget[]): string {
 }
 
 /**
- * Serialized memory-safe Tesseract OCR extractor for Render Free (512 MB RAM).
- * Only processes one image at a time and caps resolution to 1000px wide.
+ * Persistent, serialized, memory-safe Tesseract OCR extractor for Render Free (512 MB RAM).
+ * Reuses one loaded 'eng' worker across screenshots (huge speedup vs recreating per image)
+ * and auto-releases it after 10 minutes of inactivity to keep idle RAM low.
  */
 class SerializedTesseractExtractor implements SocialOcrExtractor {
   private chain: Promise<unknown> = Promise.resolve();
+  private workerPromise: Promise<Awaited<ReturnType<typeof createWorker>>> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly idleMs = 10 * 60_000;
+
+  private getWorker(): Promise<Awaited<ReturnType<typeof createWorker>>> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (!this.workerPromise) {
+      this.workerPromise = createWorker('eng').catch((err) => {
+        this.workerPromise = null;
+        throw err;
+      });
+    }
+    return this.workerPromise;
+  }
+
+  private scheduleIdleRelease(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      const wp = this.workerPromise;
+      this.workerPromise = null;
+      this.idleTimer = null;
+      if (wp) {
+        void wp.then((w) => w.terminate()).catch(() => undefined);
+      }
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  public warmup(): void {
+    this.chain = this.chain
+      .then(() => this.getWorker())
+      .then(() => this.scheduleIdleRelease())
+      .catch(() => undefined);
+  }
 
   public extractText(imageBuffer: Buffer): Promise<{ text: string; confidence: number }> {
     const task = this.chain.then(async () => {
       const preprocessed = await sharp(imageBuffer)
-        .resize({ width: 1000, withoutEnlargement: true })
+        .resize({ width: 850, withoutEnlargement: true })
         .grayscale()
         .normalize()
-        .png()
+        .jpeg({ quality: 82 })
         .toBuffer();
 
-      const worker = await createWorker('eng');
+      let worker: Awaited<ReturnType<typeof createWorker>>;
       try {
+        worker = await this.getWorker();
         const result = await worker.recognize(preprocessed);
+        this.scheduleIdleRelease();
         return {
           text: result.data.text ?? '',
           confidence: Math.round((result.data.confidence ?? 0) * 100) / 100,
         };
-      } finally {
-        await worker.terminate();
+      } catch (err) {
+        // Reset worker on failure so the next screenshot recovers cleanly
+        const old = this.workerPromise;
+        this.workerPromise = null;
+        if (old) {
+          void old.then((w) => w.terminate()).catch(() => undefined);
+        }
+        throw err;
       }
     });
     this.chain = task.catch(() => undefined);
@@ -485,6 +531,9 @@ export class SsChannelVerifyService {
       },
     });
     this.invalidateCache(guild.id);
+    if (effectiveTargets.length > 0 && this.extractor instanceof SerializedTesseractExtractor) {
+      this.extractor.warmup();
+    }
 
     return {
       roleId: role.id,
@@ -607,38 +656,36 @@ export class SsChannelVerifyService {
     complete: boolean;
   }> {
     const MAX_BYTES = 10 * 1024 * 1024;
-    const verifiedRows = await this.db.ssVerifyProgress.findMany({
-      where: { guildId: params.guildId, userId: params.userId },
-      select: { matchedTarget: true },
-    });
-    const verifiedKeys = new Set(
-      verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
-    );
-    const remaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
-
     if (params.targets.length === 0) {
       return {
         result: {
           status: 'NO_TARGETS',
           reason:
-            'No target accounts are configured yet. An admin must run `/ss-setup target1:<insta_handle> ...` before screenshots can be verified.',
+            'Verification accounts are still being configured by server staff. Please try again shortly.',
         },
-        verifiedKeys,
-        remaining,
+        verifiedKeys: new Set<string>(),
+        remaining: [],
         complete: false,
       };
     }
 
     if (params.imageBuffer.length === 0 || params.imageBuffer.length > MAX_BYTES) {
+      const verifiedRows = await this.db.ssVerifyProgress.findMany({
+        where: { guildId: params.guildId, userId: params.userId },
+        select: { matchedTarget: true },
+      });
+      const verifiedKeys = new Set(
+        verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
+      );
       return {
         result: { status: 'REJECTED', reason: 'Image must be non-empty and under 10 MB.' },
         verifiedKeys,
-        remaining,
+        remaining: params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
         complete: false,
       };
     }
 
-    // 1. Validate decodable image & compute SHA-256 + dHash
+    // 1. Validate decodable image & compute SHA-256 + dHash first
     let sha256: string;
     let perceptualHash: string;
     try {
@@ -646,19 +693,44 @@ export class SsChannelVerifyService {
       sha256 = hashes.sha256;
       perceptualHash = hashes.perceptualHash;
     } catch {
+      const verifiedRows = await this.db.ssVerifyProgress.findMany({
+        where: { guildId: params.guildId, userId: params.userId },
+        select: { matchedTarget: true },
+      });
+      const verifiedKeys = new Set(
+        verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
+      );
       return {
         result: { status: 'REJECTED', reason: 'Could not read that file as a valid image screenshot.' },
         verifiedKeys,
-        remaining,
+        remaining: params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t))),
         complete: false,
       };
     }
 
-    // 2. Exact duplicate SHA-256 check across entire server
-    const exactMatch = await this.db.ssVerifyProgress.findUnique({
-      where: { guildId_imageSha256: { guildId: params.guildId, imageSha256: sha256 } },
-      select: { id: true },
-    });
+    // 2. Run all 3 database checks in parallel to cut Supabase latency 3x
+    const [verifiedRows, exactMatch, priorHashes] = await Promise.all([
+      this.db.ssVerifyProgress.findMany({
+        where: { guildId: params.guildId, userId: params.userId },
+        select: { matchedTarget: true },
+      }),
+      this.db.ssVerifyProgress.findUnique({
+        where: { guildId_imageSha256: { guildId: params.guildId, imageSha256: sha256 } },
+        select: { id: true },
+      }),
+      this.db.ssVerifyProgress.findMany({
+        where: { guildId: params.guildId, perceptualHash: { not: null } },
+        select: { perceptualHash: true },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }),
+    ]);
+
+    const verifiedKeys = new Set(
+      verifiedRows.map((r) => r.matchedTarget).filter((k): k is string => Boolean(k))
+    );
+    const remaining = params.targets.filter((t) => !verifiedKeys.has(normalizeTargetKey(t)));
+
     if (exactMatch) {
       return {
         result: {
@@ -672,12 +744,6 @@ export class SsChannelVerifyService {
     }
 
     // 3. Perceptual near-duplicate dHash check (catches re-saved / slightly cropped copies)
-    const priorHashes = await this.db.ssVerifyProgress.findMany({
-      where: { guildId: params.guildId, perceptualHash: { not: null } },
-      select: { perceptualHash: true },
-      orderBy: { createdAt: 'desc' },
-      take: 250,
-    });
     for (const prev of priorHashes) {
       if (prev.perceptualHash && hammingDistanceHex(perceptualHash, prev.perceptualHash) <= 6) {
         return {
@@ -847,7 +913,11 @@ export class SsChannelVerifyService {
         (a) =>
           (a.contentType ?? '').startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(a.name ?? '')
       );
-      if (imageAttachments.length === 0) return false;
+      // Text/chat without any screenshot attachment -> direct cross reaction
+      if (imageAttachments.length === 0) {
+        await message.react('❌').catch(() => undefined);
+        return true;
+      }
 
       if (cfg.targets.length === 0) {
         await message.react('⚠️').catch(() => undefined);
@@ -865,19 +935,28 @@ export class SsChannelVerifyService {
         return true;
       }
 
+      // Immediate feedback so users know their screenshot is being checked
+      const pendingReact = message.react('⏳').catch(() => null);
       const acceptedNames: string[] = [];
       const errors: string[] = [];
       let latestRemaining: SsVerifyTarget[] = cfg.targets;
       let verifiedCount = 0;
       let isComplete = false;
 
-      for (const att of imageAttachments) {
-        const res = await fetch(att.url).catch(() => null);
-        if (!res?.ok) {
+      // Download all image attachments in parallel instead of waiting one by one
+      const downloads = await Promise.all(
+        imageAttachments.map(async (att) => {
+          const res = await fetch(att.url).catch(() => null);
+          if (!res?.ok) return { att, buf: null as Buffer | null };
+          return { att, buf: Buffer.from(await res.arrayBuffer()) };
+        })
+      );
+
+      for (const { att, buf } of downloads) {
+        if (!buf) {
           errors.push(`Could not download \`${att.name ?? 'image'}\`.`);
           continue;
         }
-        const buf = Buffer.from(await res.arrayBuffer());
         const out = await this.evaluateUpload({
           guildId: message.guildId,
           userId: message.author.id,
@@ -896,7 +975,16 @@ export class SsChannelVerifyService {
         }
       }
 
+      const botUserId = message.client.user?.id;
+      const clearPending = async () => {
+        const r = await pendingReact;
+        if (r && botUserId) {
+          await r.users.remove(botUserId).catch(() => undefined);
+        }
+      };
+
       if (acceptedNames.length === 0) {
+        await clearPending();
         await message.react('❌').catch(() => undefined);
         const remainingText =
           latestRemaining.length > 0
@@ -917,6 +1005,7 @@ export class SsChannelVerifyService {
       }
 
       if (isComplete && cfg.ssVerifyRoleId) {
+        await clearPending();
         await message.react('✅').catch(() => undefined);
         const member =
           message.member ?? (await message.guild.members.fetch(message.author.id).catch(() => null));
@@ -937,7 +1026,6 @@ export class SsChannelVerifyService {
           })
           .catch(() => undefined);
       } else {
-        await message.react('⏳').catch(() => undefined);
         const note = errors.length > 0 ? `\n\n*Ignored image:* ${errors[0]}` : '';
         await message
           .reply({
