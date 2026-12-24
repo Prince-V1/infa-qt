@@ -88,6 +88,11 @@ export function startBotHealthServer(
         return;
       }
 
+      if (method === 'GET' && url.pathname === '/diag/music') {
+        sendJson(res, 200, client.services.music.getStatusSnapshot());
+        return;
+      }
+
       if (method === 'GET' && url.pathname === '/ready') {
         const isReady = client.isReady();
         let dbOk = false;
