@@ -89,12 +89,12 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(parseTCommand('hello Tlock')).toBeNull();
   });
 
-  it('includes /serverlogs, /autoreact, /ticket, /vc, /tallow, and /t* commands in the 43-command registry', () => {
+  it('includes /serverlogs, /autoreact, /ticket, /vc, /tallow, /tesports, and /t* commands in the 44-command registry', () => {
     const names = buildAllCommands().map((c) => c.data.name);
-    expect(names.length).toBe(43);
-    expect(new Set(names).size).toBe(43);
+    expect(names.length).toBe(44);
+    expect(new Set(names).size).toBe(44);
     expect(names).toEqual(
-      expect.arrayContaining(['serverlogs', 'autoreact', 'ticket', 'vc', 'tallow', 'tlock', 'tunlock', 'tclear', 'tclearall'])
+      expect.arrayContaining(['serverlogs', 'autoreact', 'ticket', 'vc', 'tallow', 'tesports', 'tlock', 'tunlock', 'tclear', 'tclearall'])
     );
   });
 });

@@ -129,6 +129,17 @@ export const ROLE_TEMPLATES: Record<string, { label: string; description: string
       'TEAM_MANAGE',
     ],
   },
+  SLOT_MANAGER: {
+    label: 'Slot Manager',
+    description: 'Create, assign, remove, swap, reserve, lock, unlock, and export slots.',
+    permissions: [
+      'SLOT_CREATE',
+      'SLOT_MANAGE',
+      'SLOT_RESERVE',
+      'SLOT_LOCK',
+      'SLOT_EXPORT',
+    ],
+  },
   MODERATOR: {
     label: 'Moderator',
     description: 'Moderate reports, announcements, and AutoMod rules.',

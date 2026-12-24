@@ -44,6 +44,7 @@ export const permissionsCommand: BotCommand = {
             .addChoices(
               { name: 'Tournament Manager', value: 'TOURNAMENT_MANAGER' },
               { name: 'Scrim Manager', value: 'SCRIM_MANAGER' },
+              { name: 'Slot Manager', value: 'SLOT_MANAGER' },
               { name: 'Moderator', value: 'MODERATOR' },
               { name: 'Verification Manager', value: 'VERIFICATION_MANAGER' },
               { name: 'Member', value: 'MEMBER' }

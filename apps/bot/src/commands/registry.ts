@@ -35,7 +35,7 @@ import { serverlogsCommand } from './utility/serverlogs.js';
 import { autoreactCommand } from './utility/autoreact.js';
 import { ticketCommand } from './utility/ticket.js';
 import { vcCommand } from './utility/vc.js';
-import { tallowCommand } from './moderation/tallow.js';
+import { tallowCommand, tesportsCommand } from './moderation/tallow.js';
 import { slotCommand } from './slots/slot.js';
 import {
   verifyCommand,
@@ -65,6 +65,7 @@ const ADMIN_ONLY_COMMANDS = new Set([
   'logs',
   'automod',
   'tallow',
+  'tesports',
   'prefix',
 ]);
 
@@ -134,6 +135,7 @@ export function buildAllCommands(): BotCommand[] {
     ticketCommand,
     vcCommand,
     tallowCommand,
+    tesportsCommand,
     serverSettingsCommand,
   ];
 

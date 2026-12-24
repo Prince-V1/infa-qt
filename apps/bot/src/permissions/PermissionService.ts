@@ -6,6 +6,7 @@ import {
   ROLE_TEMPLATES,
   type PermissionAction,
 } from '@infa-qt/shared';
+import { expandEsportsActions } from '../services/UserModPermissionService.js';
 import { PermissionFlagsBits } from 'discord.js';
 
 export interface PermissionCheckSubject {
@@ -24,6 +25,7 @@ export class PermissionService {
       settings: Awaited<ReturnType<PrismaClient['guildSettings']['findUnique']>>;
       overrides: Map<string, Awaited<ReturnType<PrismaClient['commandPermission']['findUnique']>>>;
       roleGrants: Map<string, Set<string>>;
+      userEsportsGrants: Map<string, Set<PermissionAction>>;
     }
   >();
 
@@ -40,10 +42,11 @@ export class PermissionService {
     const cached = this.guildCache.get(guildId);
     if (cached && cached.expiresAt > Date.now()) return cached;
 
-    const [settings, cmdOverrides, grants] = await Promise.all([
+    const [settings, cmdOverrides, grants, userModGrants] = await Promise.all([
       this.db.guildSettings.findUnique({ where: { guildId } }),
       this.db.commandPermission.findMany({ where: { guildId } }),
       this.db.rolePermission.findMany({ where: { guildId }, select: { roleId: true, permission: true } }),
+      this.db.userModPermission.findMany({ where: { guildId }, select: { userId: true, permissions: true } }),
     ]);
 
     const overrides = new Map<string, (typeof cmdOverrides)[number]>();
@@ -59,11 +62,18 @@ export class PermissionService {
       set.add(g.permission);
     }
 
+    const userEsportsGrants = new Map<string, Set<PermissionAction>>();
+    for (const u of userModGrants) {
+      const expanded = expandEsportsActions(u.permissions);
+      if (expanded.size > 0) userEsportsGrants.set(u.userId, expanded);
+    }
+
     const entry = {
       expiresAt: Date.now() + 2 * 60_000,
       settings,
       overrides,
       roleGrants,
+      userEsportsGrants,
     };
     this.guildCache.set(guildId, entry);
     return entry;
@@ -94,10 +104,11 @@ export class PermissionService {
       return true;
     }
 
-    // 3. Cached guild RBAC snapshot (avoids 3 remote DB queries per slash command)
-    const { settings, overrides, roleGrants } = await this.loadGuildPerms(subject.guildId);
+    // 3. Cached guild RBAC snapshot (avoids 4 remote DB queries per slash command)
+    const { settings, overrides, roleGrants, userEsportsGrants } = await this.loadGuildPerms(subject.guildId);
     const override = overrides.get(action) ?? null;
     const hasRoleGrant = subject.roleIds.some((rid) => roleGrants.get(rid)?.has(action));
+    const hasUserEsportsGrant = userEsportsGrants.get(subject.userId)?.has(action) ?? false;
 
     const userRoles = new Set(subject.roleIds);
 
@@ -111,8 +122,8 @@ export class PermissionService {
       return true;
     }
 
-    // Granular RolePermission table grant (matched strictly by Discord Role ID)
-    if (hasRoleGrant) {
+    // Granular per-user TEsports grant or RolePermission grant
+    if (hasUserEsportsGrant || hasRoleGrant) {
       return true;
     }
 

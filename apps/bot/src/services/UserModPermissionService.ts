@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@infa-qt/db';
+import { ROLE_TEMPLATES, type PermissionAction } from '@infa-qt/shared';
 import { PermissionFlagsBits, type Guild, type GuildMember } from 'discord.js';
 
 export const TALLOW_PERMISSIONS = [
@@ -16,7 +17,53 @@ export const TALLOW_PERMISSIONS = [
   { key: 'VC_CONTROL', label: 'Voice Stay Control', description: 'Use Tjoinvc, Tleavevc, /vc join|leave' },
 ] as const;
 
+export const ESPORTS_ROLE_OPTIONS = [
+  {
+    key: 'ESPORTS_TOURNAMENT_MANAGER',
+    templateKey: 'TOURNAMENT_MANAGER',
+    label: 'Tournament Manager',
+    description: 'Create/edit tournaments, results, points tables & slots',
+  },
+  {
+    key: 'ESPORTS_SCRIM_MANAGER',
+    templateKey: 'SCRIM_MANAGER',
+    label: 'Scrim Manager',
+    description: 'Create/edit scrims, slots, teams & share room IDP',
+  },
+  {
+    key: 'ESPORTS_SLOT_MANAGER',
+    templateKey: 'SLOT_MANAGER',
+    label: 'Slot Manager',
+    description: 'Create, assign, swap, lock, reserve & export slots',
+  },
+  {
+    key: 'ESPORTS_VERIFICATION_MANAGER',
+    templateKey: 'VERIFICATION_MANAGER',
+    label: 'Verification Manager',
+    description: 'View pending SS, approve/reject & setup campaigns',
+  },
+  {
+    key: 'ESPORTS_MODERATOR',
+    templateKey: 'MODERATOR',
+    label: 'Moderator',
+    description: 'Manage reports, announcements & AutoMod',
+  },
+] as const;
+
 export type TAllowPermKey = (typeof TALLOW_PERMISSIONS)[number]['key'];
+export type EsportsPermKey = (typeof ESPORTS_ROLE_OPTIONS)[number]['key'];
+
+export function expandEsportsActions(grants: Iterable<string>): Set<PermissionAction> {
+  const expanded = new Set<PermissionAction>();
+  for (const key of grants) {
+    const opt = ESPORTS_ROLE_OPTIONS.find((e) => e.key === key);
+    if (!opt) continue;
+    const tpl = ROLE_TEMPLATES[opt.templateKey];
+    if (!tpl) continue;
+    for (const action of tpl.permissions) expanded.add(action);
+  }
+  return expanded;
+}
 
 export class UserModPermissionService {
   private readonly cache = new Map<string, { expiresAt: number; perms: Set<string> }>();
@@ -66,16 +113,51 @@ export class UserModPermissionService {
   }
 
   public async setPermissions(guildId: string, userId: string, permissions: string[], grantedBy: string): Promise<string[]> {
+    // Preserve any existing ESPORTS_* grants when updating Tallow moderation permissions
+    const existing = await this.getUserGrants(guildId, userId);
+    const preservedEsports = [...existing].filter((k) => k.startsWith('ESPORTS_'));
     const validKeys = new Set<string>(TALLOW_PERMISSIONS.map((p) => p.key));
-    const clean = Array.from(new Set(permissions.filter((p) => validKeys.has(p))));
+    const selectedMod = permissions.filter((p) => validKeys.has(p));
+    const merged = Array.from(new Set([...preservedEsports, ...selectedMod]));
 
     await this.db.userModPermission.upsert({
       where: { guildId_userId: { guildId, userId } },
-      update: { permissions: clean, grantedBy },
-      create: { guildId, userId, permissions: clean, grantedBy },
+      update: { permissions: merged, grantedBy },
+      create: { guildId, userId, permissions: merged, grantedBy },
     });
-    this.cache.set(this.cacheKey(guildId, userId), { expiresAt: Date.now() + 2 * 60_000, perms: new Set(clean) });
-    return clean;
+    this.cache.set(this.cacheKey(guildId, userId), { expiresAt: Date.now() + 2 * 60_000, perms: new Set(merged) });
+    return selectedMod;
+  }
+
+  public async setEsportsPermissions(guildId: string, userId: string, esportsKeys: string[], grantedBy: string): Promise<string[]> {
+    // Preserve any existing Tallow moderation permissions when updating TEsports roles
+    const existing = await this.getUserGrants(guildId, userId);
+    const preservedMod = [...existing].filter((k) => !k.startsWith('ESPORTS_'));
+    const validKeys = new Set<string>(ESPORTS_ROLE_OPTIONS.map((p) => p.key));
+    const selectedEsports = esportsKeys.filter((p) => validKeys.has(p));
+    const merged = Array.from(new Set([...preservedMod, ...selectedEsports]));
+
+    await this.db.userModPermission.upsert({
+      where: { guildId_userId: { guildId, userId } },
+      update: { permissions: merged, grantedBy },
+      create: { guildId, userId, permissions: merged, grantedBy },
+    });
+    this.cache.set(this.cacheKey(guildId, userId), { expiresAt: Date.now() + 2 * 60_000, perms: new Set(merged) });
+    return selectedEsports;
+  }
+
+  public async clearEsportsPermissions(guildId: string, userId: string): Promise<void> {
+    const existing = await this.getUserGrants(guildId, userId);
+    const remaining = [...existing].filter((k) => !k.startsWith('ESPORTS_'));
+    if (remaining.length === 0) {
+      await this.clearPermissions(guildId, userId);
+      return;
+    }
+    await this.db.userModPermission.update({
+      where: { guildId_userId: { guildId, userId } },
+      data: { permissions: remaining },
+    });
+    this.cache.set(this.cacheKey(guildId, userId), { expiresAt: Date.now() + 2 * 60_000, perms: new Set(remaining) });
   }
 
   public async clearPermissions(guildId: string, userId: string): Promise<void> {

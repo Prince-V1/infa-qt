@@ -14,6 +14,8 @@ import { handleTClearAllButton } from '../services/ModerationActions.js';
 import {
   handleTAllowButton,
   handleTAllowSelect,
+  handleTEsportsButton,
+  handleTEsportsSelect,
   handleTPruneButton,
 } from '../services/TModSuite.js';
 
@@ -163,6 +165,8 @@ export async function handleInteraction(
         await handleTClearAllButton(interaction, client);
       } else if (interaction.customId.startsWith('tallow:')) {
         await handleTAllowButton(interaction, client);
+      } else if (interaction.customId.startsWith('tesports:')) {
+        await handleTEsportsButton(interaction, client);
       } else if (interaction.customId.startsWith('tprune:')) {
         await handleTPruneButton(interaction, client);
       }
@@ -183,6 +187,8 @@ export async function handleInteraction(
         await handleUScrimSelect(interaction, client);
       } else if (interaction.customId.startsWith('tallow:select:')) {
         await handleTAllowSelect(interaction, client);
+      } else if (interaction.customId.startsWith('tesports:select:')) {
+        await handleTEsportsSelect(interaction, client);
       }
     }
   } catch (err) {

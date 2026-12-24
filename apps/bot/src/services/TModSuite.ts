@@ -15,7 +15,11 @@ import {
 import { PERMISSION_DENIED_MESSAGE } from '@infa-qt/shared';
 import type { InfaClient } from '../client/InfaClient.js';
 import { EmbedFactory } from '../embeds/EmbedFactory.js';
-import { TALLOW_PERMISSIONS, type TAllowPermKey } from './UserModPermissionService.js';
+import {
+  ESPORTS_ROLE_OPTIONS,
+  TALLOW_PERMISSIONS,
+  type TAllowPermKey,
+} from './UserModPermissionService.js';
 import {
   buildClearAllConfirmRow,
   clearLastMessages,
@@ -53,6 +57,97 @@ export function buildTAllowMenu(targetUserId: string, currentGrants: Set<string>
       .setStyle(ButtonStyle.Danger)
   );
   return [row1, row2];
+}
+
+export function buildTEsportsMenu(targetUserId: string, currentGrants: Set<string>) {
+  const select = new StringSelectMenuBuilder()
+    .setCustomId(`tesports:select:${targetUserId}`)
+    .setPlaceholder('Select esports manager tasks to allow...')
+    .setMinValues(0)
+    .setMaxValues(ESPORTS_ROLE_OPTIONS.length)
+    .addOptions(
+      ESPORTS_ROLE_OPTIONS.map((opt) =>
+        new StringSelectMenuOptionBuilder()
+          .setLabel(opt.label)
+          .setDescription(opt.description)
+          .setValue(opt.key)
+          .setDefault(currentGrants.has(opt.key))
+      )
+    );
+
+  const row1 = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
+  const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`tesports:clear:${targetUserId}`)
+      .setLabel('Revoke All Esports Access')
+      .setStyle(ButtonStyle.Danger)
+  );
+  return [row1, row2];
+}
+
+export async function handleTEsportsSelect(interaction: StringSelectMenuInteraction, client: InfaClient): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const targetUserId = interaction.customId.split(':')[2];
+  if (!targetUserId) return;
+
+  const member = interaction.member as GuildMember | null;
+  if (!client.services.userModPerms.isStrictAdmin(interaction.guild, interaction.user.id, member, interaction.memberPermissions?.bitfield)) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Access Denied', 'Only Server Admins or the Bot Owner can modify `TEsports` access.')], ephemeral: true });
+    return;
+  }
+
+  const saved = await client.services.userModPerms.setEsportsPermissions(
+    interaction.guildId,
+    targetUserId,
+    interaction.values,
+    interaction.user.id
+  );
+  client.services.permissions.invalidateCache(interaction.guildId);
+
+  const labels = saved
+    .map((k) => ESPORTS_ROLE_OPTIONS.find((o) => o.key === k)?.label ?? k);
+
+  await client.services.serverLogs
+    .sendLog(
+      interaction.guild,
+      'securityLogChannelId',
+      EmbedFactory.info(
+        'Esports Permissions Updated (TEsports)',
+        `Admin: <@${interaction.user.id}>\nTarget: <@${targetUserId}>\nAssigned: ${labels.length ? labels.join(', ') : '*None*'}`
+      )
+    )
+    .catch(() => undefined);
+
+  await interaction.update({
+    embeds: [
+      EmbedFactory.success(
+        'Esports Permissions Saved',
+        `Updated esports access for <@${targetUserId}>:\n${labels.length ? labels.map((l) => `• **${l}**`).join('\n') : '*No esports manager tasks allowed.*'}`
+      ),
+    ],
+    components: [],
+  });
+}
+
+export async function handleTEsportsButton(interaction: ButtonInteraction, client: InfaClient): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, action, targetUserId] = interaction.customId.split(':');
+  if (!targetUserId) return;
+
+  const member = interaction.member as GuildMember | null;
+  if (!client.services.userModPerms.isStrictAdmin(interaction.guild, interaction.user.id, member, interaction.memberPermissions?.bitfield)) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Access Denied', 'Only Server Admins or the Bot Owner can modify `TEsports` access.')], ephemeral: true });
+    return;
+  }
+
+  if (action === 'clear') {
+    await client.services.userModPerms.clearEsportsPermissions(interaction.guildId, targetUserId);
+    client.services.permissions.invalidateCache(interaction.guildId);
+    await interaction.update({
+      embeds: [EmbedFactory.warning('Esports Access Revoked', `Removed all \`TEsports\` roles/tasks from <@${targetUserId}>.`)],
+      components: [],
+    });
+  }
 }
 
 export async function handleTAllowSelect(interaction: StringSelectMenuInteraction, client: InfaClient): Promise<void> {
@@ -172,6 +267,27 @@ export async function handleAllTCommands(message: Message, client: InfaClient): 
     client.services.userModPerms.isStrictAdmin(guild, message.author.id, member, member?.permissions.bitfield);
 
   try {
+    // --- TEsports @user (Admin / Bot Owner only) ---
+    if (cmd === 'tesports') {
+      if (!isAdmin()) return deny(message, client, 'TEsports');
+      const targetId = extractSnowflake(tokens[1]);
+      if (!targetId) {
+        await message.reply({ embeds: [EmbedFactory.error('Usage', 'Example: `TEsports @user`')] });
+        return true;
+      }
+      const current = await client.services.userModPerms.getUserGrants(guild.id, targetId);
+      await message.reply({
+        embeds: [
+          EmbedFactory.info(
+            'Manage Esports Manager Access (TEsports)',
+            `Select which esports manager tasks to allow for <@${targetId}>:\n\n• **Tournament Manager** (create/edit tournaments, results, slots)\n• **Scrim Manager** (create/edit scrims, slots, teams, IDP)\n• **Slot Manager** (assign, swap, reserve, lock, export slots)\n• **Verification Manager** (view/approve/reject SS & campaigns)\n• **Moderator** (reports, announcements, AutoMod)`
+          ),
+        ],
+        components: buildTEsportsMenu(targetId, current),
+      });
+      return true;
+    }
+
     // --- Tallow @user (Admin / Bot Owner only) ---
     if (cmd === 'tallow') {
       if (!isAdmin()) return deny(message, client, 'Tallow');
