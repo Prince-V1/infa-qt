@@ -8,6 +8,7 @@ import {
   VoiceSessionTracker,
 } from '../src/services/ServerLogService.js';
 import { AutoReactionService } from '../src/services/AutoReactionService.js';
+import { parseTCommand } from '../src/services/ModerationActions.js';
 import { buildAllCommands } from '../src/commands/registry.js';
 
 describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Security', () => {
@@ -76,10 +77,24 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(await svc.getMatchingEmojis(guildId, [userId])).toEqual([]);
   });
 
-  it('includes /serverlogs, /autoreact, and /ticket in the 37-command registry', () => {
+  it('parses T-prefix moderation commands safely (Tlock, Tunlock, Tclear <1-500>, Tclearall)', () => {
+    expect(parseTCommand('Tlock')).toEqual({ command: 'tlock' });
+    expect(parseTCommand('tlock')).toEqual({ command: 'tlock' });
+    expect(parseTCommand('Tunlock')).toEqual({ command: 'tunlock' });
+    expect(parseTCommand('Tclearall')).toEqual({ command: 'tclearall' });
+    expect(parseTCommand('Tclear 10')).toEqual({ command: 'tclear', amount: 10 });
+    expect(parseTCommand('tclear 250')).toEqual({ command: 'tclear', amount: 250 });
+    expect(parseTCommand('Tclear 0')).toBeNull();
+    expect(parseTCommand('Tclear 501')).toBeNull();
+    expect(parseTCommand('hello Tlock')).toBeNull();
+  });
+
+  it('includes /serverlogs, /autoreact, /ticket, and /t* commands in the 41-command registry', () => {
     const names = buildAllCommands().map((c) => c.data.name);
-    expect(names.length).toBe(37);
-    expect(new Set(names).size).toBe(37);
-    expect(names).toEqual(expect.arrayContaining(['serverlogs', 'autoreact', 'ticket']));
+    expect(names.length).toBe(41);
+    expect(new Set(names).size).toBe(41);
+    expect(names).toEqual(
+      expect.arrayContaining(['serverlogs', 'autoreact', 'ticket', 'tlock', 'tunlock', 'tclear', 'tclearall'])
+    );
   });
 });

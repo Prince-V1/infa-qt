@@ -19,6 +19,12 @@ import { teamCommand } from './teams/team.js';
 import { playerCommand } from './teams/player.js';
 import { managepermsCommand } from './utility/manageperms.js';
 import { automodCommand } from './moderation/automod.js';
+import {
+  tlockCommand,
+  tunlockCommand,
+  tclearCommand,
+  tclearallCommand,
+} from './moderation/tmod.js';
 import { embedCommand } from './utility/embed.js';
 import { reminderCommand } from './utility/reminder.js';
 import { prefixCommand } from './utility/prefix.js';
@@ -72,6 +78,10 @@ export function buildAllCommands(): BotCommand[] {
     playerCommand,
     managepermsCommand,
     automodCommand,
+    tlockCommand,
+    tunlockCommand,
+    tclearCommand,
+    tclearallCommand,
     embedCommand,
     reminderCommand,
     prefixCommand,

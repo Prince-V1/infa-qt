@@ -8,6 +8,7 @@ import { handleRegistrationReaction } from './interactions/automationInteraction
 import { EmbedFactory } from './embeds/EmbedFactory.js';
 import { renderWelcomeMessage } from './commands/utility/serverSettings.js';
 import { startBotHealthServer } from './server/healthServer.js';
+import { handleTTextCommand } from './services/ModerationActions.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -315,6 +316,10 @@ async function bootstrap() {
 
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot || !message.guildId || !message.guild) return;
+
+    // Handle T-prefix quick moderation commands (Tlock, Tunlock, Tclear <n>, Tclearall)
+    const handledT = await handleTTextCommand(message, client).catch(() => false);
+    if (handledT) return;
 
     // Auto-react with 👑 when Bot Owner (or custom user) is mentioned
     void client.services.autoReact.handleMessage(message).catch(() => undefined);

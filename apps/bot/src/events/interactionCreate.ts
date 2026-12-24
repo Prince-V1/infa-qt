@@ -10,6 +10,7 @@ import {
   handleUScrimSelect,
 } from '../interactions/uscrimInteractions.js';
 import { handleAutomationButton } from '../interactions/automationInteractions.js';
+import { handleTClearAllButton } from '../services/ModerationActions.js';
 
 const initializedGuildCache = new Set<string>();
 
@@ -153,6 +154,8 @@ export async function handleInteraction(
         if ((action === 'claim' || action === 'close' || action === 'delete') && ticketId) {
           await client.services.tickets.handleTicketAction(interaction, action, ticketId);
         }
+      } else if (interaction.customId.startsWith('tclearall:')) {
+        await handleTClearAllButton(interaction, client);
       }
       return;
     }
