@@ -1,10 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { PassThrough } from 'node:stream';
 import {
   AudioPlayerStatus,
   createAudioPlayer,
   createAudioResource,
   entersState,
+  generateDependencyReport,
   getVoiceConnection,
   joinVoiceChannel,
   NoSubscriberBehavior,
@@ -14,12 +17,13 @@ import {
   type AudioResource,
   type VoiceConnection,
 } from '@discordjs/voice';
-import { Quality, SearchType, Ytdl } from '@distube/ytdl-core';
+import { chooseFormat, Quality, SearchType, Ytdl } from '@distube/ytdl-core';
 import {
   ChannelType,
   PermissionFlagsBits,
   type Guild,
   type Message,
+  type TextBasedChannel,
   type VoiceBasedChannel,
 } from 'discord.js';
 import type { InfaClient } from '../client/InfaClient.js';
@@ -68,17 +72,17 @@ interface GuildMusicState {
   accumulatedMs: number;
   pausedAtMs: number | null;
   suppressNextIdle: boolean;
+  lastError: string | null;
 }
 
 export class MusicService {
   private readonly ytdl: Ytdl;
   private readonly ffmpegPath: string;
   private readonly states = new Map<string, GuildMusicState>();
+  private lastGlobalError: string | null = null;
 
   constructor(options?: { ytCookie?: string }) {
-    this.ytdl = new Ytdl(
-      options?.ytCookie ? { cookie: options.ytCookie } : undefined
-    );
+    this.ytdl = new Ytdl(options?.ytCookie ? { cookie: options.ytCookie } : undefined);
     this.ffmpegPath = resolveFfmpegPath();
   }
 
@@ -86,6 +90,22 @@ export class MusicService {
     for (const guildId of [...this.states.keys()]) {
       this.cleanupPlayback(guildId);
     }
+  }
+
+  private async notifyChannel(guild: Guild, channelId: string, title: string, desc: string): Promise<void> {
+    const ch = guild.channels.cache.get(channelId) as TextBasedChannel | undefined;
+    if (ch?.isTextBased() && 'send' in ch) {
+      await ch.send({ embeds: [EmbedFactory.error(title, desc)] }).catch(() => undefined);
+    }
+  }
+
+  private formatAudioError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err);
+    const isBotCheck = /sign in|bot|403|forbidden|blocked|login/i.test(raw);
+    if (isBotCheck) {
+      return `${raw.slice(0, 260)}\n\n*YouTube blocked playback from this cloud server IP. Set \`YT_COOKIE\` on Render to fix YouTube bot checks.*`;
+    }
+    return raw.slice(0, 320);
   }
 
   private getOrCreateState(guild: Guild, voiceChannelId: string, textChannelId: string): GuildMusicState {
@@ -116,6 +136,7 @@ export class MusicService {
       accumulatedMs: 0,
       pausedAtMs: null,
       suppressNextIdle: false,
+      lastError: null,
     };
 
     player.on(AudioPlayerStatus.Idle, () => {
@@ -132,27 +153,20 @@ export class MusicService {
       const next = state.queue.shift();
       if (next) {
         void this.playTrack(guild, state, next, 0).catch(async (err) => {
-          const ch = guild.channels.cache.get(state.textChannelId);
-          if (ch?.isTextBased() && 'send' in ch) {
-            await ch
-              .send({
-                embeds: [
-                  EmbedFactory.error(
-                    'Playback Error',
-                    err instanceof Error ? err.message : 'Could not stream the next track.'
-                  ),
-                ],
-              })
-              .catch(() => undefined);
-          }
+          state.lastError = err instanceof Error ? err.message : String(err);
+          this.lastGlobalError = state.lastError;
+          await this.notifyChannel(guild, state.textChannelId, 'Playback Error', this.formatAudioError(err));
         });
       }
     });
 
     player.on('error', (err) => {
+      state.lastError = `Player: ${err.message}`;
+      this.lastGlobalError = state.lastError;
       // eslint-disable-next-line no-console
       console.warn('[music] AudioPlayer error', err.message);
       this.killCurrentProcesses(state);
+      void this.notifyChannel(guild, state.textChannelId, 'Audio Player Error', err.message.slice(0, 300));
     });
 
     this.states.set(guild.id, state);
@@ -161,7 +175,11 @@ export class MusicService {
 
   private killCurrentProcesses(state: GuildMusicState): void {
     try {
-      if (state.sourceStream && 'destroy' in state.sourceStream && typeof state.sourceStream.destroy === 'function') {
+      if (
+        state.sourceStream &&
+        'destroy' in state.sourceStream &&
+        typeof state.sourceStream.destroy === 'function'
+      ) {
         state.sourceStream.destroy();
       }
     } catch {
@@ -197,7 +215,11 @@ export class MusicService {
     return state.accumulatedMs + Math.max(0, Date.now() - state.trackStartedAtMs);
   }
 
-  private async ensureVoiceConnection(guild: Guild, channel: VoiceBasedChannel, state: GuildMusicState): Promise<VoiceConnection> {
+  private async ensureVoiceConnection(
+    guild: Guild,
+    channel: VoiceBasedChannel,
+    state: GuildMusicState
+  ): Promise<VoiceConnection> {
     const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
     if (me) {
       const perms = channel.permissionsFor(me);
@@ -207,22 +229,32 @@ export class MusicService {
     }
 
     let connection = getVoiceConnection(guild.id);
-    if (!connection || connection.joinConfig.channelId !== channel.id || connection.state.status === VoiceConnectionStatus.Destroyed) {
+    const needsFreshJoin =
+      !connection ||
+      connection.joinConfig.channelId !== channel.id ||
+      connection.state.status === VoiceConnectionStatus.Destroyed ||
+      connection.joinConfig.selfDeaf === true;
+
+    if (needsFreshJoin) {
+      if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        connection.destroy();
+      }
+      // selfDeaf: false so Discord does not show a deafened icon next to the music bot
       connection = joinVoiceChannel({
         channelId: channel.id,
         guildId: guild.id,
         adapterCreator: guild.voiceAdapterCreator,
-        selfDeaf: true,
+        selfDeaf: false,
         selfMute: false,
       });
     }
 
-    if (connection.state.status !== VoiceConnectionStatus.Ready) {
-      await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    if (connection!.state.status !== VoiceConnectionStatus.Ready) {
+      await entersState(connection!, VoiceConnectionStatus.Ready, 15_000);
     }
 
-    connection.subscribe(state.player);
-    return connection;
+    connection!.subscribe(state.player);
+    return connection!;
   }
 
   private async resolveTrack(query: string, requestedById: string): Promise<MusicTrack> {
@@ -260,6 +292,21 @@ export class MusicService {
     };
   }
 
+  private buildFilterGraph(state: GuildMusicState): string | null {
+    const filters: string[] = [];
+    const modeFilter = AUDIO_FILTER_ARGS[state.filter];
+    if (modeFilter) filters.push(modeFilter);
+    if (Math.abs(state.volume - 1.0) > 0.01) {
+      filters.push(`volume=${state.volume.toFixed(2)}`);
+    }
+    return filters.length > 0 ? filters.join(',') : null;
+  }
+
+  /**
+   * Preflights YouTube audio access + verifies the first chunk actually arrives
+   * BEFORE returning, so silent failures/403s/bot-checks are reported immediately in Discord.
+   * Uses native FFmpeg libopus -> StreamType.OggOpus (far lower CPU & cleaner audio than JS opusscript).
+   */
   private async playTrack(
     guild: Guild,
     state: GuildMusicState,
@@ -267,24 +314,78 @@ export class MusicService {
     startTimeMs = 0
   ): Promise<void> {
     this.killCurrentProcesses(state);
+    state.lastError = null;
+
+    // Step 1: Resolve playable format first (fails fast if YouTube blocks Render IP)
+    const info = await this.ytdl.getInfo(track.url);
+    const fmt = chooseFormat(info.formats, {
+      quality: Quality.HighestAudio,
+      filter: { hasAudio: true },
+    });
+
+    const sourceStream = this.ytdl.download(info, {
+      format: fmt,
+      ...(startTimeMs > 1000 ? { startTimeMs } : {}),
+    });
+
+    // Step 2: Wait for first audio chunk (up to 10s) so we NEVER fake "Now Playing" on a 403/bot-check
+    const buffered = new PassThrough();
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        sourceStream.destroy();
+        reject(new Error('Timed out waiting for YouTube audio data (10s).'));
+      }, 10_000);
+
+      const onData = (chunk: Buffer) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        buffered.write(chunk);
+        sourceStream.pipe(buffered);
+        resolve();
+      };
+      const onErr = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onEnd = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('YouTube returned an empty audio stream.'));
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        sourceStream.off('data', onData);
+        sourceStream.off('error', onErr);
+        sourceStream.off('end', onEnd);
+      };
+
+      sourceStream.once('data', onData);
+      sourceStream.once('error', onErr);
+      sourceStream.once('end', onEnd);
+    });
+
     state.current = track;
+    state.sourceStream = sourceStream;
     state.accumulatedMs = startTimeMs;
     state.trackStartedAtMs = Date.now();
     state.pausedAtMs = null;
 
-    const filterArg = AUDIO_FILTER_ARGS[state.filter];
-    const sourceStream = this.ytdl.download(track.url, {
-      quality: Quality.HighestAudio,
-      filter: { hasAudio: true },
-      ...(startTimeMs > 1000 ? { startTimeMs } : {}),
-    });
-    state.sourceStream = sourceStream;
-
     sourceStream.on('error', (err) => {
+      state.lastError = `Stream: ${err.message}`;
+      this.lastGlobalError = state.lastError;
       // eslint-disable-next-line no-console
       console.warn('[music] ytdl stream error', err.message);
     });
 
+    const filterGraph = this.buildFilterGraph(state);
     const ffmpegArgs = [
       '-hide_banner',
       '-loglevel',
@@ -292,39 +393,60 @@ export class MusicService {
       '-i',
       'pipe:0',
       '-vn',
-      ...(filterArg ? ['-af', filterArg] : []),
-      '-f',
-      's16le',
+      ...(filterGraph ? ['-af', filterGraph] : []),
+      '-c:a',
+      'libopus',
+      '-b:a',
+      '128k',
+      '-vbr',
+      'on',
+      '-compression_level',
+      '5',
       '-ar',
       '48000',
       '-ac',
       '2',
+      '-f',
+      'ogg',
       'pipe:1',
     ];
 
     const ffmpeg = spawn(this.ffmpegPath, ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
     state.ffmpeg = ffmpeg;
 
+    let stderrBuf = '';
+    ffmpeg.on('error', (err) => {
+      state.lastError = `FFmpeg spawn: ${err.message}`;
+      this.lastGlobalError = state.lastError;
+      // eslint-disable-next-line no-console
+      console.error('[music:ffmpeg spawn error]', err.message);
+      void this.notifyChannel(guild, state.textChannelId, 'Audio Engine Error', err.message);
+    });
     ffmpeg.stdin.on('error', () => undefined);
     ffmpeg.stderr.on('data', (chunk) => {
       const msg = chunk.toString().trim();
       if (msg) {
+        stderrBuf = `${stderrBuf} ${msg}`.slice(-300);
         // eslint-disable-next-line no-console
         console.warn('[music:ffmpeg]', msg.slice(0, 200));
       }
     });
-
-    sourceStream.pipe(ffmpeg.stdin);
-
-    const resource = createAudioResource(ffmpeg.stdout, {
-      inputType: StreamType.Raw,
-      inlineVolume: true,
+    ffmpeg.on('close', (code) => {
+      if (code && code !== 0 && state.ffmpeg === ffmpeg) {
+        state.lastError = `FFmpeg exit ${code}: ${stderrBuf.trim() || 'unknown error'}`;
+        this.lastGlobalError = state.lastError;
+      }
     });
-    resource.volume?.setVolume(state.volume);
-    state.resource = resource;
 
+    buffered.pipe(ffmpeg.stdin);
+
+    // Native Ogg/Opus stream — zero pure-JS opusscript CPU bottleneck on Render Free!
+    const resource = createAudioResource(ffmpeg.stdout, {
+      inputType: StreamType.OggOpus,
+      inlineVolume: false,
+    });
+    state.resource = resource;
     state.player.play(resource);
-    void guild;
   }
 
   private async switchFilter(
@@ -348,7 +470,12 @@ export class MusicService {
     const memberVc = message.member?.voice.channel;
     if (!memberVc || memberVc.id !== state.voiceChannelId) {
       await message.reply({
-        embeds: [EmbedFactory.error('Join Voice Channel', 'Join the same voice channel as the bot to change audio effects.')],
+        embeds: [
+          EmbedFactory.error(
+            'Join Voice Channel',
+            'Join the same voice channel as the bot to change audio effects.'
+          ),
+        ],
       });
       return;
     }
@@ -405,6 +532,47 @@ export class MusicService {
       return true;
     }
 
+    if (parsed.name === 'diag') {
+      const isOwnerOrAdmin =
+        client.services.permissions.isBotOwner(message.author.id) ||
+        message.member?.permissions.has(PermissionFlagsBits.Administrator);
+      if (!isOwnerOrAdmin) return true;
+
+      const conn = getVoiceConnection(guild.id);
+      const ffmpegExists = this.ffmpegPath === 'ffmpeg' ? true : existsSync(this.ffmpegPath);
+      const depSnippet = generateDependencyReport().split('\n').slice(0, 18).join('\n');
+      let ytTest = 'pending';
+      try {
+        const res = await this.ytdl.search('lofi beats', { type: SearchType.Video, limit: 1 });
+        if (!res[0]) {
+          ytTest = 'no search results';
+        } else {
+          const info = await this.ytdl.getInfo(res[0].url);
+          const fmt = chooseFormat(info.formats, { quality: Quality.HighestAudio, filter: { hasAudio: true } });
+          ytTest = `OK (${fmt.container}/${fmt.audioCodec ?? '?'} ${fmt.audioBitrate ?? '?'}kbps)`;
+        }
+      } catch (err) {
+        ytTest = `FAIL: ${(err instanceof Error ? err.message : String(err)).slice(0, 180)}`;
+      }
+
+      await message.reply({
+        embeds: [
+          EmbedFactory.info(
+            'Audio Diagnostics',
+            [
+              `**FFmpeg:** \`${this.ffmpegPath}\` (exists: \`${ffmpegExists}\`)`,
+              `**Voice Conn:** \`${conn?.state.status ?? 'none'}\` (selfDeaf: \`${conn?.joinConfig.selfDeaf ?? 'n/a'}\`)`,
+              `**Player:** \`${existing?.player.state.status ?? 'none'}\``,
+              `**YouTube Test:** \`${ytTest}\``,
+              `**Last Error:** \`${existing?.lastError ?? this.lastGlobalError ?? 'none'}\``,
+              `\`\`\`\n${depSnippet}\n\`\`\``,
+            ].join('\n')
+          ),
+        ],
+      });
+      return true;
+    }
+
     if (parsed.name === 'play') {
       if (!parsed.query) {
         await message.reply({
@@ -423,7 +591,7 @@ export class MusicService {
 
       const searchingMsg = await message
         .reply({
-          embeds: [EmbedFactory.info('Searching YouTube...', `Looking for **${parsed.query}**`)],
+          embeds: [EmbedFactory.info('Loading Audio...', `Searching YouTube for **${parsed.query}**`)],
         })
         .catch(() => null);
 
@@ -450,12 +618,9 @@ export class MusicService {
           else await message.reply({ embeds: [embed] }).catch(() => undefined);
         }
       } catch (err) {
-        const raw = err instanceof Error ? err.message : 'Unable to play that track.';
-        const isBotCheck = /sign in|bot|403|forbidden|blocked/i.test(raw);
-        const hint = isBotCheck
-          ? '\n\n*YouTube temporarily blocked cloud playback from this server IP. Admins can set `YT_COOKIE` on Render to bypass YouTube bot checks.*'
-          : '';
-        const embed = EmbedFactory.error('Could Not Play Song', `${raw.slice(0, 350)}${hint}`);
+        const formatted = this.formatAudioError(err);
+        this.lastGlobalError = err instanceof Error ? err.message : String(err);
+        const embed = EmbedFactory.error('Could Not Play Song', formatted);
         if (searchingMsg) await searchingMsg.edit({ embeds: [embed] }).catch(() => undefined);
         else await message.reply({ embeds: [embed] }).catch(() => undefined);
       }
@@ -585,7 +750,14 @@ export class MusicService {
         return true;
       }
       existing.volume = parsed.level / 100;
-      existing.resource?.volume?.setVolume(existing.volume);
+      if (existing.current) {
+        const elapsed = Math.min(
+          this.getElapsedMs(existing),
+          Math.max(0, (existing.current.durationSec - 2) * 1000)
+        );
+        existing.suppressNextIdle = true;
+        await this.playTrack(guild, existing, existing.current, elapsed);
+      }
       await message.reply({
         embeds: [EmbedFactory.success('Volume Updated', `Set volume to \`${parsed.level}%\`.`)],
       });

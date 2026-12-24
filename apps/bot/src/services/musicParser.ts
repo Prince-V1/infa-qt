@@ -21,11 +21,11 @@ export const AUDIO_FILTER_ARGS: Record<AudioFilterMode, string | null> = {
 export type ParsedMusicCommand =
   | { name: 'play'; query: string }
   | { name: '3d' | '8d' | 'lofi' | 'bassboost' | 'nightcore' | 'normal' }
-  | { name: 'pause' | 'resume' | 'skip' | 'stop' | 'queue' | 'np' | 'leave' | 'help' }
+  | { name: 'pause' | 'resume' | 'skip' | 'stop' | 'queue' | 'np' | 'leave' | 'help' | 'diag' }
   | { name: 'volume'; level: number | null };
 
 const MUSIC_CMD_RE =
-  /^a(play|3d|8d|lofi|bassboost|bass|nightcore|normal|clearfilter|pause|resume|skip|stop|queue|np|volume|vol|leave|help)(?:\s+([\s\S]*))?$/i;
+  /^a(play|3d|8d|lofi|bassboost|bass|nightcore|normal|clearfilter|pause|resume|skip|stop|queue|np|volume|vol|leave|help|diag)(?:\s+([\s\S]*))?$/i;
 
 export function parseAMusicCommand(content: string): ParsedMusicCommand | null {
   const trimmed = content.trim();
@@ -50,6 +50,7 @@ export function parseAMusicCommand(content: string): ParsedMusicCommand | null {
   if (cmd === 'np') return { name: 'np' };
   if (cmd === 'leave') return { name: 'leave' };
   if (cmd === 'help') return { name: 'help' };
+  if (cmd === 'diag') return { name: 'diag' };
   if (cmd === 'volume' || cmd === 'vol') {
     if (!arg) return { name: 'volume', level: null };
     const n = Number(arg);
