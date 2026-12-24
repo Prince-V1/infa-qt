@@ -18,7 +18,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm install && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/api run build
+    buildCommand: npm install --include=dev && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/api run build
     startCommand: npm run db:migrate && node apps/api/dist/index.js
     healthCheckPath: /health
     autoDeploy: true
@@ -59,7 +59,7 @@ services:
     runtime: node
     plan: starter # Use starter for persistent 24/7 worker on Render (or Railway/VPS with PM2)
     region: singapore
-    buildCommand: npm install && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/bot run build
+    buildCommand: npm install --include=dev && npm --workspace=@infa-qt/db run generate && npm --workspace=@infa-qt/shared run build && npm --workspace=@infa-qt/db run build && npm --workspace=@infa-qt/bot run build
     startCommand: node apps/bot/dist/index.js
     autoDeploy: true
     envVars:
