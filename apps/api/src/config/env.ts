@@ -1,5 +1,15 @@
-import 'dotenv/config';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import { z } from 'zod';
+
+const __envDir = dirname(fileURLToPath(import.meta.url));
+const rootEnvPath = resolve(__envDir, '../../../../.env');
+dotenv.config();
+if (existsSync(rootEnvPath)) {
+  dotenv.config({ path: rootEnvPath, override: false });
+}
 
 const ApiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),

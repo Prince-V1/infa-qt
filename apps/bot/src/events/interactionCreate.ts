@@ -11,6 +11,8 @@ import {
 } from '../interactions/uscrimInteractions.js';
 import { handleAutomationButton } from '../interactions/automationInteractions.js';
 
+const initializedGuildCache = new Set<string>();
+
 function extractMemberRoleIds(member: ChatInputCommandInteraction['member']): string[] {
   if (!member) return [];
   if (Array.isArray(member.roles)) return member.roles;
@@ -92,12 +94,15 @@ export async function handleInteraction(
     client.services.rateLimiter.consume(rateKey);
     releaseDedupe = client.services.idempotency.acquire(dedupeKey);
 
-    await ensureGuildInitialized(
-      client.services.db,
-      interaction.guildId,
-      interaction.guild.name,
-      interaction.guild.ownerId
-    );
+    if (!initializedGuildCache.has(interaction.guildId)) {
+      await ensureGuildInitialized(
+        client.services.db,
+        interaction.guildId,
+        interaction.guild.name,
+        interaction.guild.ownerId
+      );
+      initializedGuildCache.add(interaction.guildId);
+    }
 
     if (interaction.isChatInputCommand()) {
       const command = client.commands.get(interaction.commandName);

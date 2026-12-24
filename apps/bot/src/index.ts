@@ -107,7 +107,7 @@ async function bootstrap() {
   client.registerCommands(buildAllCommands());
 
   // Start health & internal bridge server immediately so cloud hosts detect liveness
-  const healthPort = env.PORT ?? env.BOT_HEALTH_PORT ?? 3001;
+  const healthPort = env.BOT_HEALTH_PORT ?? env.PORT ?? 3001;
   const healthServer = startBotHealthServer(client, {
     port: healthPort,
     internalSecret: env.INTERNAL_API_SECRET,
