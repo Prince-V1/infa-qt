@@ -344,6 +344,8 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(parseAMusicCommand('Anormal')).toEqual({ name: 'normal' });
     expect(parseAMusicCommand('Avolume 80')).toEqual({ name: 'volume', level: 80 });
     expect(parseAMusicCommand('Avolume 999')).toEqual({ name: 'volume', level: -1 });
+    expect(parseAMusicCommand('Aundeafen')).toEqual({ name: 'undeafen' });
+    expect(parseAMusicCommand('Adeafen')).toEqual({ name: 'deafen' });
     expect(parseAMusicCommand('A friend asked me about scrims')).toBeNull();
     expect(parseAMusicCommand('Always play fair')).toBeNull();
   });

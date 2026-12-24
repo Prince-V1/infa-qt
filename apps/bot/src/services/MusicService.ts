@@ -524,8 +524,62 @@ export class MusicService {
               '`Astop` — Stop playback & clear queue',
               '`Aqueue` / `Anp` — View queue or currently playing',
               '`Avolume <1-150>` — Adjust volume',
+              '`Aundeafen` / `Adeafen` — Undeafen or deafen the bot in VC',
               '`Aleave` — Disconnect from voice channel',
             ].join('\n')
+          ),
+        ],
+      });
+      return true;
+    }
+
+    if (parsed.name === 'undeafen' || parsed.name === 'deafen') {
+      const targetDeaf = parsed.name === 'deafen';
+      const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
+      const vcId =
+        me?.voice.channelId ??
+        getVoiceConnection(guild.id)?.joinConfig.channelId ??
+        message.member?.voice.channelId ??
+        null;
+
+      if (!vcId) {
+        await message.reply({
+          embeds: [EmbedFactory.warning('Not in Voice Channel', 'INFA QT is not connected to a voice channel right now.')],
+        });
+        return true;
+      }
+
+      // 1. Update self-deafen state on the voice gateway connection (keeps active player subscribed)
+      const conn = getVoiceConnection(guild.id);
+      if (conn && conn.state.status !== VoiceConnectionStatus.Destroyed) {
+        conn.rejoin({ channelId: vcId, selfDeaf: targetDeaf, selfMute: false });
+        if (existing) conn.subscribe(existing.player);
+      } else {
+        const rejoined = joinVoiceChannel({
+          channelId: vcId,
+          guildId: guild.id,
+          adapterCreator: guild.voiceAdapterCreator,
+          selfDeaf: targetDeaf,
+          selfMute: false,
+        });
+        if (existing) rejoined.subscribe(existing.player);
+      }
+
+      // 2. Also clear/set Discord Server Deafen if the bot is server-deafened and has permission
+      let serverDeafNote = '';
+      if (me?.voice.serverDeaf !== targetDeaf && me?.voice.channelId) {
+        if (me.permissions.has(PermissionFlagsBits.DeafenMembers)) {
+          await me.voice.setDeaf(targetDeaf, `${parsed.name} by ${message.author.id}`).catch(() => undefined);
+        } else if (!targetDeaf && me.voice.serverDeaf) {
+          serverDeafNote = '\n*Note: The bot is **Server Deafened** by a moderator. Right-click INFA QT in VC and uncheck **Server Deafen**.*';
+        }
+      }
+
+      await message.reply({
+        embeds: [
+          EmbedFactory.success(
+            targetDeaf ? 'Bot Deafened' : 'Bot Undeafened',
+            `${targetDeaf ? 'Deafened' : 'Undeafened'} in <#${vcId}>.${serverDeafNote}`
           ),
         ],
       });
