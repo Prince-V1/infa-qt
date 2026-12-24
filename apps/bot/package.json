@@ -12,6 +12,7 @@
     "test": "vitest run --pool=forks"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.2",
     "@infa-qt/db": "*",
     "@infa-qt/shared": "*",
     "discord.js": "^14.18.0",

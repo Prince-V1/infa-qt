@@ -8,7 +8,7 @@ import { handleRegistrationReaction } from './interactions/automationInteraction
 import { EmbedFactory } from './embeds/EmbedFactory.js';
 import { renderWelcomeMessage } from './commands/utility/serverSettings.js';
 import { startBotHealthServer } from './server/healthServer.js';
-import { handleTTextCommand } from './services/ModerationActions.js';
+import { handleAllTCommands, isBotOwnerOrAdminForMentionEveryone } from './services/TModSuite.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -210,6 +210,7 @@ async function bootstrap() {
     }
 
     await recoverPendingState(client);
+    await client.services.voiceStay.restoreOnStartup(readyClient).catch(() => undefined);
     client.services.scheduler.start();
   });
 
@@ -317,9 +318,31 @@ async function bootstrap() {
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot || !message.guildId || !message.guild) return;
 
-    // Handle T-prefix quick moderation commands (Tlock, Tunlock, Tclear <n>, Tclearall)
-    const handledT = await handleTTextCommand(message, client).catch(() => false);
+    // Cache every message immediately so edits/deletes ALWAYS show real content in #message-logs
+    client.services.serverLogs.messageCache.set(message);
+
+    // Handle all T-prefix moderation & control commands (Tallow, Tban, Tkick, Trole, Tlock, Tclear, Tjoinvc, etc.)
+    const handledT = await handleAllTCommands(message, client).catch(() => false);
     if (handledT) return;
+
+    // Security check: unauthorized @everyone / @here pings
+    if (message.mentions.everyone) {
+      const canPing = await isBotOwnerOrAdminForMentionEveryone(message, client);
+      if (!canPing) {
+        await client.services.serverLogs
+          .sendLog(
+            message.guild,
+            'securityLogChannelId',
+            EmbedFactory.error(
+              'Unauthorized @everyone / @here Attempt',
+              `<@${message.author.id}> tried mentioning everyone in <#${message.channelId}> without \`MENTION_EVERYONE\` permission.`
+            )
+          )
+          .catch(() => undefined);
+        await message.delete().catch(() => undefined);
+        return;
+      }
+    }
 
     // Auto-react with 👑 when Bot Owner (or custom user) is mentioned
     void client.services.autoReact.handleMessage(message).catch(() => undefined);

@@ -21,6 +21,8 @@ import { ReminderService } from '../services/ReminderService.js';
 import { ServerLogService } from '../services/ServerLogService.js';
 import { AutoReactionService } from '../services/AutoReactionService.js';
 import { TicketService } from '../services/TicketService.js';
+import { VoiceStayService } from '../services/VoiceStayService.js';
+import { UserModPermissionService } from '../services/UserModPermissionService.js';
 import { JobScheduler } from '../schedulers/JobScheduler.js';
 import { createOcrProvider } from '../providers/ocr/index.js';
 import { SlidingWindowRateLimiter } from '../utils/rateLimiter.js';
@@ -47,6 +49,8 @@ export interface InfaServices {
   serverLogs: ServerLogService;
   autoReact: AutoReactionService;
   tickets: TicketService;
+  voiceStay: VoiceStayService;
+  userModPerms: UserModPermissionService;
   scheduler: JobScheduler;
   rateLimiter: SlidingWindowRateLimiter;
   idempotency: IdempotencyGuard;
@@ -99,6 +103,8 @@ export class InfaClient extends Client {
     const serverLogs = new ServerLogService(db);
     const autoReact = new AutoReactionService(db, botOwnerIds);
     const tickets = new TicketService(db);
+    const voiceStay = new VoiceStayService(db);
+    const userModPerms = new UserModPermissionService(db, botOwnerIds);
 
     this.services = {
       db,
@@ -121,6 +127,8 @@ export class InfaClient extends Client {
       serverLogs,
       autoReact,
       tickets,
+      voiceStay,
+      userModPerms,
       scheduler: undefined as unknown as JobScheduler,
       rateLimiter: new SlidingWindowRateLimiter(12, 15_000),
       idempotency: new IdempotencyGuard(15_000),

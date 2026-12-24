@@ -33,6 +33,8 @@ import { serverSettingsCommand } from './utility/serverSettings.js';
 import { serverlogsCommand } from './utility/serverlogs.js';
 import { autoreactCommand } from './utility/autoreact.js';
 import { ticketCommand } from './utility/ticket.js';
+import { vcCommand } from './utility/vc.js';
+import { tallowCommand } from './moderation/tallow.js';
 import { slotCommand } from './slots/slot.js';
 import {
   verifyCommand,
@@ -89,6 +91,8 @@ export function buildAllCommands(): BotCommand[] {
     serverlogsCommand,
     autoreactCommand,
     ticketCommand,
+    vcCommand,
+    tallowCommand,
     serverSettingsCommand,
   ];
 }

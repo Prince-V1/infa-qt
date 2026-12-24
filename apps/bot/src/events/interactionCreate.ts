@@ -11,6 +11,11 @@ import {
 } from '../interactions/uscrimInteractions.js';
 import { handleAutomationButton } from '../interactions/automationInteractions.js';
 import { handleTClearAllButton } from '../services/ModerationActions.js';
+import {
+  handleTAllowButton,
+  handleTAllowSelect,
+  handleTPruneButton,
+} from '../services/TModSuite.js';
 
 const initializedGuildCache = new Set<string>();
 
@@ -156,6 +161,10 @@ export async function handleInteraction(
         }
       } else if (interaction.customId.startsWith('tclearall:')) {
         await handleTClearAllButton(interaction, client);
+      } else if (interaction.customId.startsWith('tallow:')) {
+        await handleTAllowButton(interaction, client);
+      } else if (interaction.customId.startsWith('tprune:')) {
+        await handleTPruneButton(interaction, client);
       }
       return;
     }
@@ -172,6 +181,8 @@ export async function handleInteraction(
     if (interaction.isStringSelectMenu()) {
       if (interaction.customId === 'uscrims:select') {
         await handleUScrimSelect(interaction, client);
+      } else if (interaction.customId.startsWith('tallow:select:')) {
+        await handleTAllowSelect(interaction, client);
       }
     }
   } catch (err) {

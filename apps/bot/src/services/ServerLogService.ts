@@ -116,9 +116,55 @@ export class SecurityBurstDetector {
   }
 }
 
+interface CachedMessageSnapshot {
+  authorId: string;
+  authorTag: string;
+  channelId: string;
+  content: string;
+  attachments: string[];
+  isBot: boolean;
+}
+
+export class MessageCache {
+  private readonly store = new Map<string, CachedMessageSnapshot>();
+  private readonly maxEntries = 10_000;
+
+  public set(msg: Message | PartialMessage): void {
+    if (!msg.id || !msg.channelId || !msg.guildId) return;
+    if (msg.author?.bot) return;
+    const content = msg.content ?? '';
+    const attachments = msg.attachments ? [...msg.attachments.values()].map((a) => a.name || a.url) : [];
+    // Refresh insertion order for simple LRU eviction
+    if (this.store.has(msg.id)) this.store.delete(msg.id);
+    this.store.set(msg.id, {
+      authorId: msg.author?.id ?? '',
+      authorTag: msg.author?.tag ?? msg.author?.username ?? 'Unknown',
+      channelId: msg.channelId,
+      content,
+      attachments,
+      isBot: Boolean(msg.author?.bot),
+    });
+    if (this.store.size > this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey) this.store.delete(oldestKey);
+    }
+  }
+
+  public get(messageId: string): CachedMessageSnapshot | undefined {
+    return this.store.get(messageId);
+  }
+
+  public delete(messageId: string): CachedMessageSnapshot | undefined {
+    const prev = this.store.get(messageId);
+    if (prev) this.store.delete(messageId);
+    return prev;
+  }
+}
+
 export class ServerLogService {
   public readonly voiceTracker = new VoiceSessionTracker();
   public readonly burstDetector = new SecurityBurstDetector();
+  public readonly messageCache = new MessageCache();
   private readonly settingsCache = new Map<string, { expiresAt: number; data: Record<LogChannelKey, string | null> }>();
 
   constructor(private readonly db: PrismaClient) {}
@@ -453,29 +499,55 @@ export class ServerLogService {
   // ---- Event Loggers ----
 
   public async logMessageDelete(msg: Message | PartialMessage): Promise<void> {
-    if (!msg.guild || msg.author?.bot) return;
-    const executor = await this.fetchAuditActor(msg.guild, AuditLogEvent.MessageDelete, msg.author?.id);
-    const attachments = msg.attachments?.size
-      ? [...msg.attachments.values()].map((a) => a.name || a.url).join(', ')
-      : null;
+    if (!msg.guild) return;
+    const cached = this.messageCache.delete(msg.id);
+    if (msg.author?.bot || cached?.isBot) return;
+
+    const authorId = msg.author?.id || cached?.authorId || '';
+    const content = msg.content || cached?.content || '';
+    const liveAttachments = msg.attachments?.size
+      ? [...msg.attachments.values()].map((a) => a.name || a.url)
+      : [];
+    const attachments = liveAttachments.length > 0 ? liveAttachments : (cached?.attachments ?? []);
+
+    const executor = await this.fetchAuditActor(msg.guild, AuditLogEvent.MessageDelete, authorId || undefined);
 
     const embed = EmbedFactory.error('Message Deleted').addFields(
-      { name: 'Author', value: msg.author ? `<@${msg.author.id}> (\`${msg.author.id}\`)` : 'Unknown', inline: true },
+      { name: 'Author', value: authorId ? `<@${authorId}> (\`${authorId}\`)` : 'Unknown (sent before restart)', inline: true },
       { name: 'Channel', value: `<#${msg.channelId}>`, inline: true },
-      { name: 'Deleted By', value: executor ? `<@${executor.id}>` : 'Author / Unknown', inline: true },
-      { name: 'Content', value: sanitizeLogText(msg.content) }
+      { name: 'Deleted By', value: executor ? `<@${executor.id}>` : 'Author / Self', inline: true },
+      { name: 'Content', value: sanitizeLogText(content || (attachments.length ? '[attachment only]' : '')) }
     );
-    if (attachments) embed.addFields({ name: 'Attachments', value: sanitizeLogText(attachments, 400) });
+    if (attachments.length > 0) {
+      embed.addFields({ name: 'Attachments', value: sanitizeLogText(attachments.join(', '), 400) });
+    }
     await this.sendLog(msg.guild, 'messageLogChannelId', embed);
   }
 
   public async logMessageEdit(oldMsg: Message | PartialMessage, newMsg: Message | PartialMessage): Promise<void> {
-    if (!newMsg.guild || newMsg.author?.bot || oldMsg.content === newMsg.content) return;
+    if (!newMsg.guild) return;
+    let resolvedNew: Message | PartialMessage = newMsg;
+    if (newMsg.partial) {
+      const fetched = await newMsg.fetch().catch(() => null);
+      if (fetched) resolvedNew = fetched;
+    }
+    if (resolvedNew.author?.bot) return;
+
+    const cached = this.messageCache.get(resolvedNew.id);
+    const beforeContent = oldMsg.content ?? cached?.content ?? '';
+    const afterContent = resolvedNew.content ?? '';
+
+    // Always update cache with latest message content
+    this.messageCache.set(resolvedNew);
+
+    if (!afterContent || (beforeContent && beforeContent === afterContent)) return;
+
+    const authorId = resolvedNew.author?.id || cached?.authorId || '';
     const embed = EmbedFactory.warning('Message Edited').addFields(
-      { name: 'Author', value: newMsg.author ? `<@${newMsg.author.id}>` : 'Unknown', inline: true },
-      { name: 'Channel', value: `<#${newMsg.channelId}>`, inline: true },
-      { name: 'Before', value: sanitizeLogText(oldMsg.content, 500) },
-      { name: 'After', value: sanitizeLogText(newMsg.content, 500) }
+      { name: 'Author', value: authorId ? `<@${authorId}> (\`${authorId}\`)` : 'Unknown', inline: true },
+      { name: 'Channel', value: `<#${resolvedNew.channelId}>`, inline: true },
+      { name: 'Before', value: sanitizeLogText(beforeContent || '*[sent before bot restart]*', 500) },
+      { name: 'After', value: sanitizeLogText(afterContent, 500) }
     );
     await this.sendLog(newMsg.guild, 'messageLogChannelId', embed);
   }
@@ -617,20 +689,41 @@ export class ServerLogService {
     reaction: MessageReaction | PartialMessageReaction,
     user: User | PartialUser
   ): Promise<void> {
-    if (user.bot || !reaction.message.guild) return;
-    const emojiDisplay = reaction.emoji.id
-      ? `<${reaction.emoji.animated ? 'a' : ''}:${reaction.emoji.name}:${reaction.emoji.id}>`
-      : reaction.emoji.name ?? 'emoji';
+    if (user.bot) return;
+
+    // Resolve partial reaction & message so reactions on older messages ALWAYS log
+    let resolvedReaction: MessageReaction | PartialMessageReaction = reaction;
+    if (reaction.partial) {
+      const fetched = await reaction.fetch().catch(() => null);
+      if (fetched) resolvedReaction = fetched;
+    }
+
+    let msg = resolvedReaction.message;
+    if (msg.partial) {
+      const fetchedMsg = await msg.fetch().catch(() => null);
+      if (fetchedMsg) msg = fetchedMsg;
+    }
+
+    const guild = msg.guild ?? (msg.guildId ? reaction.client.guilds.cache.get(msg.guildId) : null);
+    if (!guild) return;
+
+    const emojiDisplay = resolvedReaction.emoji.id
+      ? `<${resolvedReaction.emoji.animated ? 'a' : ''}:${resolvedReaction.emoji.name ?? 'emoji'}:${resolvedReaction.emoji.id}>`
+      : resolvedReaction.emoji.name ?? 'emoji';
+
+    const jumpUrl =
+      msg.url || `https://discord.com/channels/${guild.id}/${msg.channelId}/${msg.id}`;
+
     const embed = EmbedFactory.create({
       title: `Reaction ${action}`,
       tone: action === 'ADDED' ? 'success' : 'neutral',
     }).addFields(
-      { name: 'User', value: `<@${user.id}>`, inline: true },
+      { name: 'User', value: `<@${user.id}> (\`${user.id}\`)`, inline: true },
       { name: 'Emoji', value: emojiDisplay, inline: true },
-      { name: 'Channel', value: `<#${reaction.message.channelId}>`, inline: true },
-      { name: 'Message', value: `[Jump to message](${reaction.message.url})` }
+      { name: 'Channel', value: `<#${msg.channelId}>`, inline: true },
+      { name: 'Message', value: `[Jump to message](${jumpUrl})` }
     );
-    await this.sendLog(reaction.message.guild, 'reactionLogChannelId', embed);
+    await this.sendLog(guild, 'reactionLogChannelId', embed);
   }
 
   public async logBanChange(action: 'BANNED' | 'UNBANNED', ban: GuildBan): Promise<void> {

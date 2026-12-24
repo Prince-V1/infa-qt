@@ -201,6 +201,7 @@ model Guild {
   autoReactions            AutoReaction[]
   ticketConfig             TicketConfig?
   tickets                  Ticket[]
+  userModPermissions       UserModPermission[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -239,6 +240,7 @@ model GuildSettings {
   emojiLogChannelId      String?
   reactionLogChannelId   String?
   securityLogChannelId   String?
+  stayVoiceChannelId     String?
   ownerAutoReactEnabled  Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
   automodConfig          Json     @default("{}")
@@ -969,4 +971,18 @@ model Ticket {
 
   @@index([guildId, status])
   @@index([guildId, openerId, status])
+}
+
+model UserModPermission {
+  id          String   @id @default(cuid())
+  guildId     String
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  userId      String
+  permissions String[] @default([])
+  grantedBy   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([guildId, userId])
+  @@index([guildId])
 }
