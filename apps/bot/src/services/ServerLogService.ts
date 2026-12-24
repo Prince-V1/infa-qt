@@ -498,6 +498,33 @@ export class ServerLogService {
 
   // ---- Event Loggers ----
 
+  public async logMessageSent(msg: Message): Promise<void> {
+    if (!msg.guild || msg.author?.bot) return;
+    // Never log messages sent inside any log channel (prevents infinite loops!)
+    const channels = await this.getLogChannels(msg.guild.id);
+    if (Object.values(channels).includes(msg.channelId)) return;
+
+    const attachments = msg.attachments?.size
+      ? [...msg.attachments.values()].map((a) => a.name || a.url)
+      : [];
+    const text = msg.content?.trim() ?? '';
+    if (!text && attachments.length === 0) return;
+
+    const embed = EmbedFactory.create({
+      title: 'Message Sent',
+      tone: 'brand',
+    }).addFields(
+      { name: 'Author', value: `<@${msg.author.id}> (\`${msg.author.id}\`)`, inline: true },
+      { name: 'Channel', value: `<#${msg.channelId}>`, inline: true },
+      { name: 'Content', value: sanitizeLogText(text || '[attachment only]', 900) }
+    );
+    if (attachments.length > 0) {
+      embed.addFields({ name: 'Attachments', value: sanitizeLogText(attachments.join(', '), 400) });
+    }
+    embed.addFields({ name: 'Jump', value: `[View message](${msg.url})`, inline: true });
+    await this.sendLog(msg.guild, 'messageLogChannelId', embed);
+  }
+
   public async logMessageDelete(msg: Message | PartialMessage): Promise<void> {
     if (!msg.guild) return;
     const cached = this.messageCache.delete(msg.id);

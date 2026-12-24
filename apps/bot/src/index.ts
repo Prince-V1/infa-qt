@@ -321,6 +321,9 @@ async function bootstrap() {
     // Cache every message immediately so edits/deletes ALWAYS show real content in #message-logs
     client.services.serverLogs.messageCache.set(message);
 
+    // Log sent message (author, channel, content, attachments) to #message-logs
+    void client.services.serverLogs.logMessageSent(message).catch(() => undefined);
+
     // Handle all T-prefix moderation & control commands (Tallow, Tban, Tkick, Trole, Tlock, Tclear, Tjoinvc, etc.)
     const handledT = await handleAllTCommands(message, client).catch(() => false);
     if (handledT) return;
