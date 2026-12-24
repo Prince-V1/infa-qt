@@ -165,6 +165,7 @@ export class ServerLogService {
   public readonly voiceTracker = new VoiceSessionTracker();
   public readonly burstDetector = new SecurityBurstDetector();
   public readonly messageCache = new MessageCache();
+  private readonly seenDeleteAuditCounts = new Map<string, number>();
   private readonly settingsCache = new Map<string, { expiresAt: number; data: Record<LogChannelKey, string | null> }>();
 
   constructor(private readonly db: PrismaClient) {}
@@ -525,8 +526,51 @@ export class ServerLogService {
     await this.sendLog(msg.guild, 'messageLogChannelId', embed);
   }
 
+  private async fetchMessageDeleteExecutor(
+    guild: Guild,
+    channelId: string,
+    targetAuthorId?: string
+  ): Promise<{ id: string; tag: string; isBot: boolean } | null> {
+    try {
+      if (!guild.members.me?.permissions.has(PermissionFlagsBits.ViewAuditLog)) return null;
+      // Discord writes the Audit Log entry slightly after firing MESSAGE_DELETE
+      await new Promise((r) => setTimeout(r, 450));
+      const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.MessageDelete, limit: 8 });
+      const now = Date.now();
+
+      for (const entry of logs.entries.values()) {
+        const targetId = (entry.target as { id?: string } | null)?.id;
+        const extra = entry.extra as { channel?: { id?: string }; count?: number } | null;
+        if (targetAuthorId && targetId && targetId !== targetAuthorId) continue;
+        if (extra?.channel?.id && extra.channel.id !== channelId) continue;
+
+        const currentCount = typeof extra?.count === 'number' ? extra.count : 1;
+        const prevCount = this.seenDeleteAuditCounts.get(entry.id);
+        const countIncreased = prevCount !== undefined && currentCount > prevCount;
+        const isBrandNew = prevCount === undefined && now - entry.createdTimestamp < 12_000;
+
+        this.seenDeleteAuditCounts.set(entry.id, currentCount);
+
+        if ((countIncreased || isBrandNew) && entry.executor) {
+          return {
+            id: entry.executor.id,
+            tag: entry.executor.tag ?? entry.executor.username ?? entry.executor.id,
+            isBot: Boolean(entry.executor.bot),
+          };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   public async logMessageDelete(msg: Message | PartialMessage): Promise<void> {
     if (!msg.guild) return;
+    // Skip deletes inside log channels to avoid noisy loops
+    const channels = await this.getLogChannels(msg.guild.id);
+    if (Object.values(channels).includes(msg.channelId)) return;
+
     const cached = this.messageCache.delete(msg.id);
     if (msg.author?.bot || cached?.isBot) return;
 
@@ -537,17 +581,29 @@ export class ServerLogService {
       : [];
     const attachments = liveAttachments.length > 0 ? liveAttachments : (cached?.attachments ?? []);
 
-    const executor = await this.fetchAuditActor(msg.guild, AuditLogEvent.MessageDelete, authorId || undefined);
+    const executor = await this.fetchMessageDeleteExecutor(msg.guild, msg.channelId, authorId || undefined);
+
+    let deletedByValue: string;
+    if (!executor || (authorId && executor.id === authorId)) {
+      deletedByValue = authorId
+        ? `Own (<@${authorId}> • \`${authorId}\`)`
+        : 'Own (Author / Self)';
+    } else if (executor.isBot) {
+      deletedByValue = `Bot (<@${executor.id}> • \`${executor.id}\`)`;
+    } else {
+      deletedByValue = `User (<@${executor.id}> • \`${executor.id}\`)`;
+    }
 
     const embed = EmbedFactory.error('Message Deleted').addFields(
       { name: 'Author', value: authorId ? `<@${authorId}> (\`${authorId}\`)` : 'Unknown (sent before restart)', inline: true },
       { name: 'Channel', value: `<#${msg.channelId}>`, inline: true },
-      { name: 'Deleted By', value: executor ? `<@${executor.id}>` : 'Author / Self', inline: true },
-      { name: 'Content', value: sanitizeLogText(content || (attachments.length ? '[attachment only]' : '')) }
+      { name: 'Deleted By', value: deletedByValue, inline: true },
+      { name: 'Deleted Content', value: sanitizeLogText(content || (attachments.length ? '[attachment only]' : '')) }
     );
     if (attachments.length > 0) {
       embed.addFields({ name: 'Attachments', value: sanitizeLogText(attachments.join(', '), 400) });
     }
+    embed.addFields({ name: 'Message ID', value: `\`${msg.id}\``, inline: true });
     await this.sendLog(msg.guild, 'messageLogChannelId', embed);
   }
 
