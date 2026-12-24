@@ -383,7 +383,7 @@ export class SsChannelVerifyService {
       'verify-here',
       requiredCount > 0
         ? `Upload ${requiredCount} Follow/Subscribe screenshot(s) here to unlock SS Verify`
-        : 'Admin: run /ss-setup target1:<handle> to enable strict OCR verification',
+        : 'Screenshot verification channel — follow instructions in #how-to-verify',
       verifyHereOverwrites
     );
     const confirmedCh = await getOrCreate(
@@ -397,19 +397,51 @@ export class SsChannelVerifyService {
     const targetsBlock = formatTargetsList(effectiveTargets);
     const countLabel = requiredCount > 0 ? `${requiredCount}` : 'your required';
 
+    // Keep channels tidy by removing previous bot-posted setup guides on re-run
+    const guideTitles = new Set([
+      'How To Verify',
+      'How To Verify (Setup Pending)',
+      'Strict OCR Verification Active',
+      'Target Accounts Not Set Yet',
+      'Verification Paused',
+    ]);
+    for (const ch of [howToCh, verifyHereCh]) {
+      const recent = await ch.messages.fetch({ limit: 15 }).catch(() => null);
+      if (!recent) continue;
+      for (const m of recent.values()) {
+        const title = m.embeds[0]?.title ?? '';
+        if (
+          m.author.id === me.id &&
+          m.embeds.length > 0 &&
+          (guideTitles.has(title) || title.startsWith('How To Verify ('))
+        ) {
+          await m.delete().catch(() => undefined);
+        }
+      }
+    }
+
+    // Also update topic if channel was reused
+    await verifyHereCh
+      .setTopic(
+        requiredCount > 0
+          ? `Upload ${requiredCount} Follow/Subscribe screenshot(s) here to unlock SS Verify`
+          : 'Screenshot verification channel — follow instructions in #how-to-verify'
+      )
+      .catch(() => undefined);
+
     await howToCh.send({
       embeds: [
         EmbedFactory.info(
           requiredCount > 0
             ? `How To Verify (${requiredCount} Account${requiredCount === 1 ? '' : 's'})`
-            : 'How To Verify (Setup Pending)',
+            : 'How To Verify',
           requiredCount > 0
             ? `1. Follow / subscribe to these accounts:\n${targetsBlock}\n\n` +
                 `2. Open <#${verifyHereCh.id}> and upload **clear screenshots** showing the **username** and **Following / Subscribed** button.\n` +
                 `3. Wrong pages, unfollowed screenshots, or duplicates are **automatically rejected**.\n` +
                 `4. Once all **${requiredCount}/${requiredCount}** pass, INFA QT gives you <@&${role.id}>!\n` +
                 `5. <#${confirmedCh.id}> unlocks — post your **team name** there to get ✅.`
-            : `Admin must configure target handles first:\n\`/ss-setup target1:insta_handle1 target2:insta_handle2 target3:insta_handle3 target4:insta_handle4\`\n*(Prefix YouTube channels with \`yt:\`, e.g. \`yt:MyChannel\`.)*`
+            : 'Screenshot verification is currently being set up by server staff. Please check back shortly.'
         ),
       ],
     });
@@ -424,9 +456,8 @@ export class SsChannelVerifyService {
                 `• Random, wrong-account, unfollowed, or duplicate screenshots are **rejected automatically**.`
             )
           : EmbedFactory.warning(
-              'Target Accounts Not Set Yet',
-              'Verification is paused so random images are **not** accepted.\n' +
-                'Admin: run `/ss-setup target1:<insta_handle> ...` to set which accounts must be followed.'
+              'Verification Paused',
+              'Screenshot verification is currently being configured by server staff. Please wait before uploading screenshots.'
             ),
       ],
     });
@@ -824,8 +855,8 @@ export class SsChannelVerifyService {
           .reply({
             embeds: [
               EmbedFactory.warning(
-                'Verification Targets Not Configured',
-                'INFA QT will **not** accept random screenshots.\nAdmin: run `/ss-setup target1:<insta_handle> target2:<insta_handle> ...` to set your required account(s).'
+                'Verification Temporarily Paused',
+                'Verification accounts are still being configured by server staff. Please try again shortly.'
               ),
             ],
           })
