@@ -164,6 +164,7 @@ export class MusicService {
   private readonly infoCache = new Map<string, CacheEntry<{ info: VideoInfo; format: VideoFormat }>>();
 
   private scClientId: { value: string; expiresAt: number } | null = null;
+  private scFailedUntil = 0;
   private lastStep = 'idle';
   private lastTimingsMs: Record<string, number> = {};
   private lastFormat: string | null = null;
@@ -257,6 +258,9 @@ export class MusicService {
     if (this.scClientId && this.scClientId.expiresAt > Date.now()) {
       return this.scClientId.value;
     }
+    if (this.scFailedUntil > Date.now()) {
+      throw new Error('SoundCloud temporarily skipped (cooldown).');
+    }
     const htmlRes = await fetch('https://soundcloud.com/discover', {
       headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36' },
       signal: AbortSignal.timeout(4_000),
@@ -285,6 +289,7 @@ export class MusicService {
       this.scClientId = { value: found, expiresAt: Date.now() + SC_CLIENT_ID_TTL_MS };
       return found;
     } catch {
+      this.scFailedUntil = Date.now() + 15 * 60_000;
       throw new Error(`Could not obtain SoundCloud client_id from ${jsUrls.length} scripts.`);
     } finally {
       clearTimeout(timeout);
@@ -707,6 +712,7 @@ export class MusicService {
     const isYtUrl = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed);
     const errors: string[] = [];
 
+    // Skip SoundCloud immediately during cooldown and prefer fast verified Audius stream first when YT_COOKIE isn't set
     const order: Array<() => Promise<MusicTrack>> = isYtUrl
       ? [() => this.resolveYouTubeTrack(trimmed, requestedById)]
       : this.ytCookieConfigured
@@ -716,9 +722,8 @@ export class MusicService {
             () => this.resolveAudiusTrack(trimmed, requestedById),
           ]
         : [
-            // Without YT_COOKIE on cloud hosts, prioritize fast non-blocked sources (SoundCloud -> Audius -> YouTube)
-            () => this.resolveSoundCloudTrack(trimmed, requestedById),
             () => this.resolveAudiusTrack(trimmed, requestedById),
+            () => this.resolveSoundCloudTrack(trimmed, requestedById),
             () => this.resolveYouTubeTrack(trimmed, requestedById),
           ];
 
