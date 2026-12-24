@@ -26,6 +26,7 @@ import { logsCommand } from './utility/logs.js';
 import { serverSettingsCommand } from './utility/serverSettings.js';
 import { serverlogsCommand } from './utility/serverlogs.js';
 import { autoreactCommand } from './utility/autoreact.js';
+import { ticketCommand } from './utility/ticket.js';
 import { slotCommand } from './slots/slot.js';
 import {
   verifyCommand,
@@ -77,6 +78,7 @@ export function buildAllCommands(): BotCommand[] {
     logsCommand,
     serverlogsCommand,
     autoreactCommand,
+    ticketCommand,
     serverSettingsCommand,
   ];
 }

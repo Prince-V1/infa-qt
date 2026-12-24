@@ -199,6 +199,8 @@ model Guild {
   verificationSubmissions  VerificationSubmission[]
   verificationLogs         VerificationLog[]
   autoReactions            AutoReaction[]
+  ticketConfig             TicketConfig?
+  tickets                  Ticket[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -227,11 +229,15 @@ model GuildSettings {
   moderatorRoleIds       String[] @default([])
   enabledModules         String[] @default([])
   logCategoryId          String?
+  logViewerRoleIds       String[] @default([])
+  logViewerUserIds       String[] @default([])
   messageLogChannelId    String?
   roleLogChannelId       String?
   channelLogChannelId    String?
   voiceLogChannelId      String?
   memberLogChannelId     String?
+  emojiLogChannelId      String?
+  reactionLogChannelId   String?
   securityLogChannelId   String?
   ownerAutoReactEnabled  Boolean  @default(true)
   automodEnabled         Boolean  @default(false)
@@ -923,4 +929,44 @@ model AutoReaction {
 
   @@unique([guildId, targetUserId])
   @@index([guildId, enabled])
+}
+
+enum TicketStatus {
+  OPEN
+  CLOSED
+}
+
+model TicketConfig {
+  id                  String   @id @default(cuid())
+  guildId             String   @unique
+  guild               Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  panelChannelId      String
+  panelMessageId      String?
+  categoryId          String?
+  staffRoleId         String?
+  transcriptChannelId String?
+  title               String   @default("Support Tickets")
+  description         String   @default("Click the button below to open a private ticket with staff.")
+  ticketCounter       Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model Ticket {
+  id           String       @id @default(cuid())
+  guildId      String
+  guild        Guild        @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  ticketNumber Int
+  channelId    String       @unique
+  openerId     String
+  subject      String?
+  status       TicketStatus @default(OPEN)
+  claimedBy    String?
+  closedBy     String?
+  closedAt     DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([guildId, status])
+  @@index([guildId, openerId, status])
 }

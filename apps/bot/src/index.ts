@@ -273,6 +273,26 @@ async function bootstrap() {
     await client.services.serverLogs.logMemberLeave(member).catch(() => undefined);
   });
 
+  client.on(Events.GuildBanAdd, async (ban) => {
+    await client.services.serverLogs.logBanChange('BANNED', ban).catch(() => undefined);
+  });
+
+  client.on(Events.GuildBanRemove, async (ban) => {
+    await client.services.serverLogs.logBanChange('UNBANNED', ban).catch(() => undefined);
+  });
+
+  client.on(Events.GuildEmojiCreate, async (emoji) => {
+    await client.services.serverLogs.logEmojiChange('CREATED', emoji).catch(() => undefined);
+  });
+
+  client.on(Events.GuildEmojiDelete, async (emoji) => {
+    await client.services.serverLogs.logEmojiChange('DELETED', emoji).catch(() => undefined);
+  });
+
+  client.on(Events.GuildEmojiUpdate, async (oldEmoji, newEmoji) => {
+    await client.services.serverLogs.logEmojiChange('UPDATED', newEmoji, oldEmoji).catch(() => undefined);
+  });
+
   client.on(Events.GuildDelete, async (guild) => {
     await prisma.guild
       .updateMany({ where: { id: guild.id }, data: { active: false } })
@@ -285,10 +305,12 @@ async function bootstrap() {
 
   client.on(Events.MessageReactionAdd, async (reaction, user) => {
     await handleRegistrationReaction(reaction, user, client, 'ADD');
+    await client.services.serverLogs.logReaction('ADDED', reaction, user).catch(() => undefined);
   });
 
   client.on(Events.MessageReactionRemove, async (reaction, user) => {
     await handleRegistrationReaction(reaction, user, client, 'REMOVE');
+    await client.services.serverLogs.logReaction('REMOVED', reaction, user).catch(() => undefined);
   });
 
   client.on(Events.MessageCreate, async (message) => {

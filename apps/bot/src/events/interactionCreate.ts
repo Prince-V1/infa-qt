@@ -146,6 +146,13 @@ export async function handleInteraction(
         interaction.customId.startsWith('regpanel:')
       ) {
         await handleAutomationButton(interaction, client);
+      } else if (interaction.customId === 'ticket:open') {
+        await client.services.tickets.handleOpenButton(interaction);
+      } else if (interaction.customId.startsWith('ticket:')) {
+        const [, action, ticketId] = interaction.customId.split(':');
+        if ((action === 'claim' || action === 'close' || action === 'delete') && ticketId) {
+          await client.services.tickets.handleTicketAction(interaction, action, ticketId);
+        }
       }
       return;
     }

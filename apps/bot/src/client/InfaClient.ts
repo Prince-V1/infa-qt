@@ -20,6 +20,7 @@ import { AutomodService } from '../services/AutomodService.js';
 import { ReminderService } from '../services/ReminderService.js';
 import { ServerLogService } from '../services/ServerLogService.js';
 import { AutoReactionService } from '../services/AutoReactionService.js';
+import { TicketService } from '../services/TicketService.js';
 import { JobScheduler } from '../schedulers/JobScheduler.js';
 import { createOcrProvider } from '../providers/ocr/index.js';
 import { SlidingWindowRateLimiter } from '../utils/rateLimiter.js';
@@ -45,6 +46,7 @@ export interface InfaServices {
   reminders: ReminderService;
   serverLogs: ServerLogService;
   autoReact: AutoReactionService;
+  tickets: TicketService;
   scheduler: JobScheduler;
   rateLimiter: SlidingWindowRateLimiter;
   idempotency: IdempotencyGuard;
@@ -64,6 +66,7 @@ export class InfaClient extends Client {
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.GuildModeration,
+        GatewayIntentBits.GuildExpressions,
         GatewayIntentBits.MessageContent,
       ],
       partials: [Partials.Message, Partials.Channel, Partials.Reaction],
@@ -95,6 +98,7 @@ export class InfaClient extends Client {
     const reminders = new ReminderService(db, audit);
     const serverLogs = new ServerLogService(db);
     const autoReact = new AutoReactionService(db, botOwnerIds);
+    const tickets = new TicketService(db);
 
     this.services = {
       db,
@@ -116,6 +120,7 @@ export class InfaClient extends Client {
       reminders,
       serverLogs,
       autoReact,
+      tickets,
       scheduler: undefined as unknown as JobScheduler,
       rateLimiter: new SlidingWindowRateLimiter(12, 15_000),
       idempotency: new IdempotencyGuard(15_000),

@@ -76,10 +76,10 @@ describe('Phase 7 — Auto-React, Private Server Logs, Voice Stay Time & Securit
     expect(await svc.getMatchingEmojis(guildId, [userId])).toEqual([]);
   });
 
-  it('includes /serverlogs and /autoreact in the 36-command registry', () => {
+  it('includes /serverlogs, /autoreact, and /ticket in the 37-command registry', () => {
     const names = buildAllCommands().map((c) => c.data.name);
-    expect(names.length).toBe(36);
-    expect(new Set(names).size).toBe(36);
-    expect(names).toEqual(expect.arrayContaining(['serverlogs', 'autoreact']));
+    expect(names.length).toBe(37);
+    expect(new Set(names).size).toBe(37);
+    expect(names).toEqual(expect.arrayContaining(['serverlogs', 'autoreact', 'ticket']));
   });
 });
