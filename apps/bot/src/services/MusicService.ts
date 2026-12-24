@@ -47,6 +47,33 @@ function resolveFfmpegPath(): string {
   return 'ffmpeg';
 }
 
+interface YtSearchResult {
+  videos?: Array<{
+    title: string;
+    url: string;
+    author?: { name?: string };
+    seconds?: number;
+    thumbnail?: string;
+  }>;
+}
+const ytSearchFn = require('yt-search') as (query: string) => Promise<YtSearchResult>;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export interface MusicTrack {
   title: string;
   url: string;
@@ -82,7 +109,10 @@ export class MusicService {
   private lastGlobalError: string | null = null;
 
   constructor(options?: { ytCookie?: string }) {
-    this.ytdl = new Ytdl(options?.ytCookie ? { cookie: options.ytCookie } : undefined);
+    this.ytdl = new Ytdl({
+      timeoutMs: 12_000,
+      ...(options?.ytCookie ? { cookie: options.ytCookie } : {}),
+    });
     this.ffmpegPath = resolveFfmpegPath();
   }
 
@@ -262,7 +292,7 @@ export class MusicService {
     const isUrl = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i.test(trimmed);
 
     if (isUrl) {
-      const info = await this.ytdl.getInfo(trimmed);
+      const info = await withTimeout(this.ytdl.getInfo(trimmed), 12_000, 'YouTube video lookup');
       const thumbs = info.videoDetails.thumbnails;
       return {
         title: info.videoDetails.title,
@@ -274,10 +304,29 @@ export class MusicService {
       };
     }
 
-    const results = await this.ytdl.search(trimmed, {
-      type: SearchType.Video,
-      limit: 1,
-    });
+    // Primary: fast yt-search (avoids slow InnerTube/PO initialization)
+    try {
+      const ys = await withTimeout(ytSearchFn(trimmed), 10_000, 'YouTube search');
+      const v = ys.videos?.[0];
+      if (v && v.url) {
+        return {
+          title: v.title,
+          url: v.url,
+          author: v.author?.name ?? 'YouTube',
+          durationSec: v.seconds ?? 0,
+          thumbnailUrl: v.thumbnail,
+          requestedById,
+        };
+      }
+    } catch {
+      // Fall through to ytdl.search() fallback
+    }
+
+    const results = await withTimeout(
+      this.ytdl.search(trimmed, { type: SearchType.Video, limit: 1 }),
+      12_000,
+      'YouTube search'
+    );
     const first = results[0];
     if (!first) {
       throw new Error(`No YouTube results found for **"${trimmed}"**.`);
@@ -317,7 +366,7 @@ export class MusicService {
     state.lastError = null;
 
     // Step 1: Resolve playable format first (fails fast if YouTube blocks Render IP)
-    const info = await this.ytdl.getInfo(track.url);
+    const info = await withTimeout(this.ytdl.getInfo(track.url), 12_000, 'YouTube stream lookup');
     const fmt = chooseFormat(info.formats, {
       quality: Quality.HighestAudio,
       filter: { hasAudio: true },
@@ -645,13 +694,19 @@ export class MusicService {
 
       const searchingMsg = await message
         .reply({
-          embeds: [EmbedFactory.info('Loading Audio...', `Searching YouTube for **${parsed.query}**`)],
+          embeds: [EmbedFactory.info('Searching YouTube...', `Looking for **${parsed.query}**`)],
         })
         .catch(() => null);
 
       try {
         const track = await this.resolveTrack(parsed.query, message.author.id);
         const state = this.getOrCreateState(guild, memberVc.id, message.channelId);
+
+        if (searchingMsg) {
+          await searchingMsg
+            .edit({ embeds: [EmbedFactory.info('Joining Voice Channel...', `Found **${track.title}**`)] })
+            .catch(() => undefined);
+        }
         await this.ensureVoiceConnection(guild, memberVc, state);
 
         if (state.current) {
@@ -663,6 +718,11 @@ export class MusicService {
           if (searchingMsg) await searchingMsg.edit({ embeds: [embed] }).catch(() => undefined);
           else await message.reply({ embeds: [embed] }).catch(() => undefined);
         } else {
+          if (searchingMsg) {
+            await searchingMsg
+              .edit({ embeds: [EmbedFactory.info('Buffering Audio...', `Starting **${track.title}**`)] })
+              .catch(() => undefined);
+          }
           await this.playTrack(guild, state, track, 0);
           const embed = EmbedFactory.success(
             'Now Playing',
