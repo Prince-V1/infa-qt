@@ -2,6 +2,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelType,
   ModalBuilder,
   PermissionFlagsBits,
   StringSelectMenuBuilder,
@@ -134,6 +135,8 @@ function buildSetupWizardPayload(draftId: string, draft: SetupDraft) {
  * Handles text commands:
  * - "TTournament Setup" (opens interactive wizard)
  * - "Tgroups public <prefix>" / "Tgroups private <prefix>" (toggles group channel visibility)
+ * - "Tslotpanel <prefix>" (posts/refreshes the Slot Manager panel inside an existing tournament)
+ * - "TDelete category <name or ID>" (deletes a category and all channels under it, with confirmation)
  */
 export async function handleTTournamentTextCommand(
   message: Message,
@@ -144,7 +147,9 @@ export async function handleTTournamentTextCommand(
 
   const isSetupTrigger = /^t\s*tournament\s+setup$/i.test(trimmed) || /^ttournamentsetup$/i.test(trimmed);
   const groupToggleMatch = trimmed.match(/^tgroups\s+(public|private)\s+([a-z0-9-]+)$/i);
-  if (!isSetupTrigger && !groupToggleMatch) return false;
+  const slotPanelMatch = trimmed.match(/^tslotpanel\s+([a-z0-9-]+)$/i);
+  const deleteCatMatch = trimmed.match(/^t\s*delete\s*category(?:\s+(.+))?$/i);
+  if (!isSetupTrigger && !groupToggleMatch && !slotPanelMatch && !deleteCatMatch) return false;
 
   const allowed = await isAdminOrOwner(
     client,
@@ -158,6 +163,81 @@ export async function handleTTournamentTextCommand(
     await message
       .reply({ embeds: [EmbedFactory.error('Permission Denied', 'Only the **Bot Owner** or **Server Admin** can use this command.')] })
       .catch(() => undefined);
+    return true;
+  }
+
+  if (deleteCatMatch) {
+    const query = (deleteCatMatch[1] ?? '').trim();
+    if (!query) {
+      await message.reply({
+        embeds: [EmbedFactory.warning('Missing Category', 'Usage: `TDelete category <category name or ID>`')],
+      });
+      return true;
+    }
+
+    await message.guild.channels.fetch().catch(() => undefined);
+    const categories = [...message.guild.channels.cache.values()].filter(
+      (c) => c.type === ChannelType.GuildCategory
+    );
+    const qLower = query.toLowerCase();
+    const target =
+      categories.find((c) => c.id === query) ??
+      categories.find((c) => c.name.toLowerCase() === qLower) ??
+      categories.find((c) => c.name.toLowerCase().includes(qLower));
+
+    if (!target) {
+      await message.reply({
+        embeds: [EmbedFactory.error('Category Not Found', `No category matching \`${query}\` was found in this server.`)],
+      });
+      return true;
+    }
+
+    const childCount = [...message.guild.channels.cache.values()].filter(
+      (c) => c.parentId === target.id
+    ).length;
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`tcatdel:confirm:${target.id}`)
+        .setLabel(`Delete Category + ${childCount} Channel${childCount === 1 ? '' : 's'}`)
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`tcatdel:cancel:${target.id}`)
+        .setLabel('Cancel')
+        .setStyle(ButtonStyle.Secondary)
+    );
+
+    await message.reply({
+      embeds: [
+        EmbedFactory.warning(
+          'Confirm Category Deletion',
+          `Are you sure you want to permanently delete category **${target.name}** (\`${target.id}\`) and all **${childCount}** channel(s) inside it?\n\n*This action cannot be undone.*`
+        ),
+      ],
+      components: [row],
+    });
+    return true;
+  }
+
+  if (slotPanelMatch) {
+    try {
+      const res = await client.services.tourneySetup.repostSlotManagerPanel(
+        message.guild,
+        slotPanelMatch[1]!
+      );
+      await message.reply({
+        embeds: [
+          EmbedFactory.success(
+            'Slot Manager Panel Posted',
+            `Posted the interactive **Tourney Slot Manager** panel in <#${res.channelId}> for **${res.tourney.name}**.`
+          ),
+        ],
+      });
+    } catch (err) {
+      await message.reply({
+        embeds: [EmbedFactory.error('Post Failed', err instanceof Error ? err.message : 'Failed to post slot manager panel.')],
+      });
+    }
     return true;
   }
 
@@ -624,5 +704,102 @@ export async function handleTourneySlotModal(
         ),
       ],
     });
+  }
+}
+
+export async function handleCategoryDeleteButton(
+  interaction: ButtonInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, action, categoryId] = interaction.customId.split(':');
+  if (!categoryId) return;
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Permission Denied', 'Only the **Bot Owner** or **Server Admin** can delete categories.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (action === 'cancel') {
+    await interaction.update({
+      embeds: [EmbedFactory.info('Deletion Cancelled', 'Category and its channels were not modified.')],
+      components: [],
+    });
+    return;
+  }
+
+  if (action === 'confirm') {
+    await interaction.guild.channels.fetch().catch(() => undefined);
+    const category = interaction.guild.channels.cache.get(categoryId);
+    if (!category || category.type !== ChannelType.GuildCategory) {
+      await interaction.update({
+        embeds: [EmbedFactory.warning('Already Deleted', 'That category no longer exists.')],
+        components: [],
+      });
+      return;
+    }
+
+    const catName = category.name;
+    const children = [...interaction.guild.channels.cache.values()].filter(
+      (c) => c.parentId === categoryId
+    );
+    const buttonInsideCategory = children.some((c) => c.id === interaction.channelId);
+
+    await interaction.update({
+      embeds: [EmbedFactory.info('Deleting Category...', `Removing **${catName}** and **${children.length}** channel(s)...`)],
+      components: [],
+    });
+
+    // Delete all other child channels first
+    let deletedCount = 0;
+    for (const child of children) {
+      if (child.id === interaction.channelId) continue;
+      await child.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
+      deletedCount++;
+    }
+
+    // If this matches a ManagedTournament category, clean up its DB record so the prefix can be reused cleanly
+    await client.services.db.managedTournament
+      .deleteMany({
+        where: {
+          guildId: interaction.guildId,
+          OR: [{ publicCategoryId: categoryId }, { privateCategoryId: categoryId }],
+        },
+      })
+      .catch(() => undefined);
+    client.services.tourneySetup.invalidateCache();
+
+    if (buttonInsideCategory) {
+      const currentCh = interaction.guild.channels.cache.get(interaction.channelId);
+      if (currentCh) {
+        await currentCh.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
+        deletedCount++;
+      }
+      await category.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
+    } else {
+      await category.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
+      await interaction
+        .editReply({
+          embeds: [
+            EmbedFactory.success(
+              'Category Deleted',
+              `Deleted **${catName}** and **${deletedCount}** channel(s) inside it.`
+            ),
+          ],
+          components: [],
+        })
+        .catch(() => undefined);
+    }
   }
 }

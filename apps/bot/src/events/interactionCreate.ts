@@ -19,6 +19,7 @@ import {
   handleTPruneButton,
 } from '../services/TModSuite.js';
 import {
+  handleCategoryDeleteButton,
   handleTourneySetupButton,
   handleTourneySetupModal,
   handleTourneySetupSelect,
@@ -224,6 +225,8 @@ export async function handleInteraction(
         await handleTourneySetupButton(interaction, client);
       } else if (interaction.customId.startsWith('tslot:')) {
         await handleTourneySlotButton(interaction, client);
+      } else if (interaction.customId.startsWith('tcatdel:')) {
+        await handleCategoryDeleteButton(interaction, client);
       }
       return;
     }

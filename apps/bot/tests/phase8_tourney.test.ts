@@ -107,12 +107,18 @@ describe('Phase 8 — TTournament Setup, 20-Team Groups, Unique Tags & Slot Mana
       shortCode: '30K-001',
       registerHereChannelId: '900000000000000026',
     }).toJSON();
-    expect(smEmbed.title).toBe('Tourney Slot Manager — #30k | register-here [ID: 30K-001]');
+    expect(smEmbed.title).toBe('Tourney Slot Manager — #30k | Register-Here [ID: 30K-001]');
     expect(smEmbed.color).toBe(0xef4444);
+    expect(smEmbed.description).toContain('<#900000000000000026>');
 
     const rows = buildSlotManagerComponents(tourneyId).map((r) => r.toJSON());
-    const labels = rows.flatMap((r) => r.components.map((c) => ('label' in c ? c.label : '')));
-    expect(labels).toEqual(['Cancel My Slot', 'My Groups', 'Change Team Name', 'Swap Groups']);
+    const buttons = rows.flatMap((r) => r.components);
+    const labels = buttons.map((c) => ('label' in c ? c.label : ''));
+    expect(labels).toEqual(['Cancel My Slot', 'My Groups', 'Change Team Name', '⇄ Swap Groups']);
+    // Ensure no invalid Unicode math glyph is passed into Discord button .emoji field
+    for (const b of buttons) {
+      expect('emoji' in b ? b.emoji : undefined).toBeUndefined();
+    }
   });
 
   it('assigns sequential groups (20/group), rejects duplicate names/tags/owners, renames, swaps, and frees cancelled slots', async () => {

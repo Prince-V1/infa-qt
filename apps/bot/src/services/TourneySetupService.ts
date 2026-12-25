@@ -148,8 +148,7 @@ export function buildSlotManagerComponents(tourneyId: string): ActionRowBuilder<
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`tslot:swap:${tourneyId}`)
-      .setLabel('Swap Groups')
-      .setEmoji('⇄')
+      .setLabel('⇄ Swap Groups')
       .setStyle(ButtonStyle.Secondary)
   );
   return [row1, row2];
@@ -162,9 +161,10 @@ export function buildSlotManagerEmbed(tourney: {
 }): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(0xef4444)
-    .setTitle(`Tourney Slot Manager — #${tourney.prefix} | register-here [ID: ${tourney.shortCode}]`)
+    .setTitle(`Tourney Slot Manager — #${tourney.prefix} | Register-Here [ID: ${tourney.shortCode}]`)
     .setDescription(
-      `• Click **\`Cancel My Slot\`** below to cancel your slot.\n` +
+      `Linked Registration: <#${tourney.registerHereChannelId}>\n\n` +
+        `• Click **\`Cancel My Slot\`** below to cancel your slot.\n` +
         `• Click **\`My Groups\`** to get info about your group and slot.\n` +
         `• Click **\`Change Team Name\`** if you want to update your team's name.\n` +
         `• Click **\`⇄ Swap Groups\`** *(Owner/Admin only)* to swap two teams between slots.\n\n` +
@@ -989,6 +989,42 @@ export class TourneySetupService {
   ): Promise<void> {
     const groups = [...new Set([teamA.groupNumber, teamB.groupNumber])];
     await Promise.all(groups.map((g) => this.refreshGroupEmbed(guild, tourney.id, g)));
+  }
+
+  public async repostSlotManagerPanel(
+    guild: Guild,
+    prefixRaw: string
+  ): Promise<{ tourney: ManagedTournament; channelId: string }> {
+    const prefix = sanitizePrefix(prefixRaw);
+    const tourney = await this.db.managedTournament.findUnique({
+      where: { guildId_prefix: { guildId: guild.id, prefix } },
+    });
+    if (!tourney) {
+      throw new Error(`No tournament found with prefix \`${prefix}\`.`);
+    }
+
+    const ch =
+      (guild.channels.cache.get(tourney.slotManagerChannelId) as TextChannel | undefined) ??
+      ((await guild.channels.fetch(tourney.slotManagerChannelId).catch(() => null)) as TextChannel | null);
+    if (!ch || ch.type !== ChannelType.GuildText) {
+      throw new Error('Slot Manager channel no longer exists.');
+    }
+
+    if (tourney.slotManagerMessageId) {
+      await ch.messages.delete(tourney.slotManagerMessageId).catch(() => undefined);
+    }
+
+    const sent = await ch.send({
+      embeds: [buildSlotManagerEmbed(tourney)],
+      components: buildSlotManagerComponents(tourney.id),
+    });
+
+    const updated = await this.db.managedTournament.update({
+      where: { id: tourney.id },
+      data: { slotManagerMessageId: sent.id },
+    });
+    this.invalidateCache();
+    return { tourney: updated, channelId: ch.id };
   }
 
   public async toggleGroupsVisibility(
