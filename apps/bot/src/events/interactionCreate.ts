@@ -19,7 +19,8 @@ import {
   handleTPruneButton,
 } from '../services/TModSuite.js';
 import {
-  handleCategoryDeleteButton,
+  handleMultiChannelDeleteButton,
+  handleMultiChannelDeleteSelect,
   handleTourneyGroupButton,
   handleTourneyGroupModal,
   handleTourneySetupButton,
@@ -139,7 +140,8 @@ export async function handleInteraction(
     !interaction.isChatInputCommand() &&
     !interaction.isButton() &&
     !interaction.isModalSubmit() &&
-    !interaction.isStringSelectMenu()
+    !interaction.isStringSelectMenu() &&
+    !interaction.isChannelSelectMenu()
   ) {
     return;
   }
@@ -229,8 +231,8 @@ export async function handleInteraction(
         await handleTourneySlotButton(interaction, client);
       } else if (interaction.customId.startsWith('tgroup:')) {
         await handleTourneyGroupButton(interaction, client);
-      } else if (interaction.customId.startsWith('tcatdel:')) {
-        await handleCategoryDeleteButton(interaction, client);
+      } else if (interaction.customId.startsWith('tcdel:')) {
+        await handleMultiChannelDeleteButton(interaction, client);
       }
       return;
     }
@@ -265,6 +267,13 @@ export async function handleInteraction(
         await handleTEsportsSelect(interaction, client);
       } else if (interaction.customId.startsWith('tsetup:')) {
         await handleTourneySetupSelect(interaction, client);
+      }
+      return;
+    }
+
+    if (interaction.isChannelSelectMenu()) {
+      if (interaction.customId.startsWith('tcdel:select:')) {
+        await handleMultiChannelDeleteSelect(interaction, client);
       }
     }
   } catch (err) {

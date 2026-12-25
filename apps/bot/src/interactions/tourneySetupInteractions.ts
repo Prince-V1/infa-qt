@@ -2,6 +2,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ChannelSelectMenuBuilder,
   ChannelType,
   ModalBuilder,
   PermissionFlagsBits,
@@ -9,6 +10,7 @@ import {
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
+  type ChannelSelectMenuInteraction,
   type GuildMember,
   type Message,
   type ModalSubmitInteraction,
@@ -27,7 +29,94 @@ interface SetupDraft {
   expiresAt: number;
 }
 
+interface MultiDeleteDraft {
+  guildId: string;
+  actorId: string;
+  channelIds: string[];
+  expiresAt: number;
+}
+
 const setupDrafts = new Map<string, SetupDraft>();
+const multiDeleteDrafts = new Map<string, MultiDeleteDraft>();
+
+function formatChannelBullet(guild: NonNullable<Message['guild']>, id: string): string {
+  const ch = guild.channels.cache.get(id);
+  if (!ch) return `• \`${id}\` *(unknown)*`;
+  if (ch.type === ChannelType.GuildCategory) return `• **${ch.name}** *(Category)*`;
+  return `• <#${ch.id}> (\`${ch.name}\`)`;
+}
+
+function buildMultiDeletePickerPayload(
+  draftId: string,
+  guild: NonNullable<Message['guild']>,
+  selectedIds: string[]
+) {
+  const selectRow = new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(
+    new ChannelSelectMenuBuilder()
+      .setCustomId(`tcdel:select:${draftId}`)
+      .setPlaceholder(
+        selectedIds.length > 0
+          ? `${selectedIds.length} channel(s) selected — click to change`
+          : 'Select 1–25 channels or categories to delete...'
+      )
+      .setMinValues(1)
+      .setMaxValues(25)
+      .setChannelTypes(
+        ChannelType.GuildText,
+        ChannelType.GuildVoice,
+        ChannelType.GuildCategory,
+        ChannelType.GuildAnnouncement,
+        ChannelType.GuildStageVoice,
+        ChannelType.GuildForum
+      )
+  );
+
+  const buttons: ButtonBuilder[] = [];
+  if (selectedIds.length > 0) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`tcdel:confirm:${draftId}`)
+        .setLabel(`Delete ${selectedIds.length} Channel${selectedIds.length === 1 ? '' : 's'}`)
+        .setStyle(ButtonStyle.Danger)
+    );
+  }
+  buttons.push(
+    new ButtonBuilder()
+      .setCustomId(`tcdel:cancel:${draftId}`)
+      .setLabel('Cancel')
+      .setStyle(ButtonStyle.Secondary)
+  );
+  const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons);
+
+  const hasCategory = selectedIds.some(
+    (id) => guild.channels.cache.get(id)?.type === ChannelType.GuildCategory
+  );
+  const listText =
+    selectedIds.length > 0
+      ? selectedIds
+          .slice(0, 25)
+          .map((id) => formatChannelBullet(guild, id))
+          .join('\n')
+      : '*Use the dropdown below to pick up to **25** channels (or categories) to delete at once.*';
+  const catNote = hasCategory
+    ? '\n\n*Tip: Removing a category does not delete unselected channels inside it — select any child channels you also want removed.*'
+    : '';
+  const warnNote =
+    selectedIds.length > 0 ? '\n\n**This action is permanent and cannot be undone.**' : '';
+
+  const embed =
+    selectedIds.length > 0
+      ? EmbedFactory.warning(
+          `Confirm Multi-Channel Deletion (${selectedIds.length})`,
+          `${listText}${catNote}${warnNote}`
+        )
+      : EmbedFactory.info(
+          'Delete Multiple Channels',
+          `${listText}\n\n*Tip: You can also run \`TDelete channels #ch1 #ch2 #ch3\` with mentions or IDs.*`
+        );
+
+  return { embeds: [embed], components: [selectRow, btnRow] };
+}
 
 function getOrCreateDraft(draftId: string, guildId: string, actorId: string): SetupDraft {
   const existing = setupDrafts.get(draftId);
@@ -136,7 +225,7 @@ function buildSetupWizardPayload(draftId: string, draft: SetupDraft) {
  * - "TTournament Setup" (opens interactive wizard)
  * - "Tgroups public <prefix>" / "Tgroups private <prefix>" (toggles group channel visibility)
  * - "Tslotpanel <prefix>" (posts/refreshes the Slot Manager panel inside an existing tournament)
- * - "TDelete category <name or ID>" (deletes a category and all channels under it, with confirmation)
+ * - "TDelete channels [#ch1 #ch2 ...]" (deletes up to 25 selected channels at once, with confirmation)
  */
 export async function handleTTournamentTextCommand(
   message: Message,
@@ -148,8 +237,8 @@ export async function handleTTournamentTextCommand(
   const isSetupTrigger = /^t\s*tournament\s+setup$/i.test(trimmed) || /^ttournamentsetup$/i.test(trimmed);
   const groupToggleMatch = trimmed.match(/^tgroups\s+(public|private)\s+([a-z0-9-]+)$/i);
   const slotPanelMatch = trimmed.match(/^tslotpanel\s+([a-z0-9-]+)$/i);
-  const deleteCatMatch = trimmed.match(/^t\s*delete\s*category(?:\s+(.+))?$/i);
-  if (!isSetupTrigger && !groupToggleMatch && !slotPanelMatch && !deleteCatMatch) return false;
+  const deleteChannelsMatch = trimmed.match(/^t\s*delete(?:\s+channels?)?(?:\s+(.+))?$/i);
+  if (!isSetupTrigger && !groupToggleMatch && !slotPanelMatch && !deleteChannelsMatch) return false;
 
   const allowed = await isAdminOrOwner(
     client,
@@ -166,56 +255,36 @@ export async function handleTTournamentTextCommand(
     return true;
   }
 
-  if (deleteCatMatch) {
-    const query = (deleteCatMatch[1] ?? '').trim();
-    if (!query) {
-      await message.reply({
-        embeds: [EmbedFactory.warning('Missing Category', 'Usage: `TDelete category <category name or ID>`')],
-      });
-      return true;
-    }
-
+  if (deleteChannelsMatch) {
     await message.guild.channels.fetch().catch(() => undefined);
-    const categories = [...message.guild.channels.cache.values()].filter(
-      (c) => c.type === ChannelType.GuildCategory
-    );
-    const qLower = query.toLowerCase();
-    const target =
-      categories.find((c) => c.id === query) ??
-      categories.find((c) => c.name.toLowerCase() === qLower) ??
-      categories.find((c) => c.name.toLowerCase().includes(qLower));
+    const argsRaw = (deleteChannelsMatch[1] ?? '').trim();
+    const mentionedIds = [...argsRaw.matchAll(/<#(\d{17,20})>/g)].map((m) => m[1]!);
+    const rawIds = [...argsRaw.matchAll(/\b(\d{17,20})\b/g)].map((m) => m[1]!);
+    const uniqueValidIds = [...new Set([...mentionedIds, ...rawIds])]
+      .filter((id) => message.guild!.channels.cache.has(id))
+      .slice(0, 25);
 
-    if (!target) {
+    if (argsRaw.length > 0 && uniqueValidIds.length === 0) {
       await message.reply({
-        embeds: [EmbedFactory.error('Category Not Found', `No category matching \`${query}\` was found in this server.`)],
+        embeds: [
+          EmbedFactory.warning(
+            'No Valid Channels Found',
+            'Usage: `TDelete channels` (opens picker) or `TDelete channels #ch1 #ch2`.'
+          ),
+        ],
       });
       return true;
     }
 
-    const childCount = [...message.guild.channels.cache.values()].filter(
-      (c) => c.parentId === target.id
-    ).length;
-
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`tcatdel:confirm:${target.id}`)
-        .setLabel(`Delete Category + ${childCount} Channel${childCount === 1 ? '' : 's'}`)
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId(`tcatdel:cancel:${target.id}`)
-        .setLabel('Cancel')
-        .setStyle(ButtonStyle.Secondary)
-    );
-
-    await message.reply({
-      embeds: [
-        EmbedFactory.warning(
-          'Confirm Category Deletion',
-          `Are you sure you want to permanently delete category **${target.name}** (\`${target.id}\`) and all **${childCount}** channel(s) inside it?\n\n*This action cannot be undone.*`
-        ),
-      ],
-      components: [row],
+    const draftId = `${message.guildId}_${Date.now().toString(36)}`;
+    multiDeleteDrafts.set(draftId, {
+      guildId: message.guildId,
+      actorId: message.author.id,
+      channelIds: uniqueValidIds,
+      expiresAt: Date.now() + 10 * 60_000,
     });
+
+    await message.reply(buildMultiDeletePickerPayload(draftId, message.guild, uniqueValidIds));
     return true;
   }
 
@@ -707,13 +776,55 @@ export async function handleTourneySlotModal(
   }
 }
 
-export async function handleCategoryDeleteButton(
+export async function handleMultiChannelDeleteSelect(
+  interaction: ChannelSelectMenuInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, , draftId] = interaction.customId.split(':');
+  if (!draftId) return;
+
+  const draft = multiDeleteDrafts.get(draftId);
+  if (!draft || draft.expiresAt <= Date.now()) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Expired', 'This delete menu has expired. Run `TDelete channels` again.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed || (draft.actorId !== interaction.user.id && !client.services.permissions.isBotOwner(interaction.user.id))) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Permission Denied', 'Only the admin who started this command can select channels.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  await interaction.guild.channels.fetch().catch(() => undefined);
+  draft.channelIds = [...new Set(interaction.values)].filter((id) =>
+    interaction.guild!.channels.cache.has(id)
+  );
+  draft.expiresAt = Date.now() + 10 * 60_000;
+
+  await interaction.update(buildMultiDeletePickerPayload(draftId, interaction.guild, draft.channelIds));
+}
+
+export async function handleMultiChannelDeleteButton(
   interaction: ButtonInteraction,
   client: InfaClient
 ): Promise<void> {
   if (!interaction.guild || !interaction.guildId) return;
-  const [, action, categoryId] = interaction.customId.split(':');
-  if (!categoryId) return;
+  const [, action, draftId] = interaction.customId.split(':');
+  if (!draftId) return;
 
   const allowed = await isAdminOrOwner(
     client,
@@ -725,82 +836,114 @@ export async function handleCategoryDeleteButton(
   );
   if (!allowed) {
     await interaction.reply({
-      embeds: [EmbedFactory.error('Permission Denied', 'Only the **Bot Owner** or **Server Admin** can delete categories.')],
+      embeds: [EmbedFactory.error('Permission Denied', 'Only the **Bot Owner** or **Server Admin** can delete channels.')],
       ephemeral: true,
     });
     return;
   }
 
+  const draft = multiDeleteDrafts.get(draftId);
   if (action === 'cancel') {
+    multiDeleteDrafts.delete(draftId);
     await interaction.update({
-      embeds: [EmbedFactory.info('Deletion Cancelled', 'Category and its channels were not modified.')],
+      embeds: [EmbedFactory.info('Deletion Cancelled', 'No channels were deleted.')],
       components: [],
     });
     return;
   }
 
   if (action === 'confirm') {
-    await interaction.guild.channels.fetch().catch(() => undefined);
-    const category = interaction.guild.channels.cache.get(categoryId);
-    if (!category || category.type !== ChannelType.GuildCategory) {
+    if (!draft || draft.expiresAt <= Date.now() || draft.channelIds.length === 0) {
       await interaction.update({
-        embeds: [EmbedFactory.warning('Already Deleted', 'That category no longer exists.')],
+        embeds: [EmbedFactory.warning('Expired', 'This selection expired or is empty. Run `TDelete channels` again.')],
         components: [],
       });
       return;
     }
 
-    const catName = category.name;
-    const children = [...interaction.guild.channels.cache.values()].filter(
-      (c) => c.parentId === categoryId
-    );
-    const buttonInsideCategory = children.some((c) => c.id === interaction.channelId);
+    if (draft.actorId !== interaction.user.id && !client.services.permissions.isBotOwner(interaction.user.id)) {
+      await interaction.reply({
+        embeds: [EmbedFactory.error('Not Your Prompt', 'Only the admin who ran `TDelete channels` can confirm it.')],
+        ephemeral: true,
+      });
+      return;
+    }
 
+    const targets = [...new Set(draft.channelIds)];
+    multiDeleteDrafts.delete(draftId);
+    await interaction.guild.channels.fetch().catch(() => undefined);
+
+    const buttonChannelIncluded = targets.includes(interaction.channelId);
     await interaction.update({
-      embeds: [EmbedFactory.info('Deleting Category...', `Removing **${catName}** and **${children.length}** channel(s)...`)],
+      embeds: [EmbedFactory.info('Deleting Channels...', `Removing **${targets.length}** selected channel(s)...`)],
       components: [],
     });
 
-    // Delete all other child channels first
-    let deletedCount = 0;
-    for (const child of children) {
-      if (child.id === interaction.channelId) continue;
-      await child.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
-      deletedCount++;
+    const deletedIds: string[] = [];
+    let failedCount = 0;
+
+    // Delete all other selected channels first so we can still edit the reply cleanly
+    for (const id of targets) {
+      if (id === interaction.channelId) continue;
+      const ch = interaction.guild.channels.cache.get(id);
+      if (!ch) continue;
+      const ok = await ch
+        .delete(`TDelete channels by ${interaction.user.id}`)
+        .then(() => true)
+        .catch(() => false);
+      if (ok) deletedIds.push(id);
+      else failedCount++;
     }
 
-    // If this matches a ManagedTournament category, clean up its DB record so the prefix can be reused cleanly
-    await client.services.db.managedTournament
-      .deleteMany({
-        where: {
-          guildId: interaction.guildId,
-          OR: [{ publicCategoryId: categoryId }, { privateCategoryId: categoryId }],
-        },
-      })
-      .catch(() => undefined);
-    client.services.tourneySetup.invalidateCache();
-
-    if (buttonInsideCategory) {
-      const currentCh = interaction.guild.channels.cache.get(interaction.channelId);
-      if (currentCh) {
-        await currentCh.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
-        deletedCount++;
-      }
-      await category.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
-    } else {
-      await category.delete(`TDelete category by ${interaction.user.id}`).catch(() => undefined);
-      await interaction
-        .editReply({
-          embeds: [
-            EmbedFactory.success(
-              'Category Deleted',
-              `Deleted **${catName}** and **${deletedCount}** channel(s) inside it.`
-            ),
-          ],
-          components: [],
+    // Clean up any matching tournament DB entries for deleted groups or categories
+    if (deletedIds.length > 0) {
+      await client.services.db.managedTournamentGroup
+        .deleteMany({ where: { channelId: { in: deletedIds } } })
+        .catch(() => undefined);
+      await client.services.db.managedTournament
+        .deleteMany({
+          where: {
+            guildId: interaction.guildId,
+            OR: [
+              { publicCategoryId: { in: deletedIds } },
+              { privateCategoryId: { in: deletedIds } },
+            ],
+          },
         })
         .catch(() => undefined);
+      client.services.tourneySetup.invalidateCache();
     }
+
+    if (buttonChannelIncluded) {
+      const currentCh = interaction.guild.channels.cache.get(interaction.channelId);
+      if (currentCh) {
+        const ok = await currentCh
+          .delete(`TDelete channels by ${interaction.user.id}`)
+          .then(() => true)
+          .catch(() => false);
+        if (ok) {
+          await client.services.db.managedTournamentGroup
+            .deleteMany({ where: { channelId: interaction.channelId } })
+            .catch(() => undefined);
+          client.services.tourneySetup.invalidateCache();
+          return;
+        }
+        failedCount++;
+      }
+    }
+
+    const failedNote = failedCount > 0 ? `\n*${failedCount} channel(s) could not be deleted (missing permissions or already removed).*` : '';
+    await interaction
+      .editReply({
+        embeds: [
+          EmbedFactory.success(
+            'Channels Deleted',
+            `Deleted **${deletedIds.length}** channel(s).${failedNote}`
+          ),
+        ],
+        components: [],
+      })
+      .catch(() => undefined);
   }
 }
 
