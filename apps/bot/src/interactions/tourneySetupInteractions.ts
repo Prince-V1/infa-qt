@@ -228,8 +228,8 @@ export async function handleTTournamentTextCommand(
       await message.reply({
         embeds: [
           EmbedFactory.success(
-            'Slot Manager Panel Posted',
-            `Posted the interactive **Tourney Slot Manager** panel in <#${res.channelId}> for **${res.tourney.name}**.`
+            'Slot Manager & Group Panels Posted',
+            `Posted the interactive **Tourney Slot Manager** panel in <#${res.channelId}> for **${res.tourney.name}**.\nRefreshed **${res.groupsRefreshed}** group slotlist panel(s).`
           ),
         ],
       });
@@ -801,5 +801,212 @@ export async function handleCategoryDeleteButton(
         })
         .catch(() => undefined);
     }
+  }
+}
+
+// ---- Group Slotlist Buttons & Modals ----
+export async function handleTourneyGroupButton(
+  interaction: ButtonInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, action, tourneyId, groupStr] = interaction.customId.split(':');
+  const groupNumber = Number(groupStr);
+  if (!tourneyId || !Number.isInteger(groupNumber) || groupNumber < 1) return;
+
+  const tourney = await client.services.db.managedTournament.findUnique({ where: { id: tourneyId } });
+  if (!tourney) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Not Found', 'This tournament no longer exists.')], ephemeral: true });
+    return;
+  }
+
+  if (action === 'refresh') {
+    await interaction.deferReply({ ephemeral: true });
+    await client.services.tourneySetup.refreshGroupEmbed(interaction.guild, tourney.id, groupNumber);
+    await interaction.editReply({
+      embeds: [EmbedFactory.success('Slotlist Refreshed', `Updated **Group ${groupNumber}** slotlist live.`)],
+    });
+    return;
+  }
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Owner / Admin Only', 'Only the **Bot Owner** or **Server Admin** can manage group slotlists.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (action === 'syncroles') {
+    await interaction.deferReply({ ephemeral: true });
+    const teams = await client.services.db.managedTournamentTeam.findMany({
+      where: { tourneyId: tourney.id, groupNumber },
+      orderBy: { slotNumber: 'asc' },
+    });
+    let assigned = 0;
+    let alreadyHad = 0;
+    let missing = 0;
+    for (const t of teams) {
+      const member = await interaction.guild.members.fetch(t.ownerId).catch(() => null);
+      if (!member) {
+        missing++;
+        continue;
+      }
+      if (member.roles.cache.has(tourney.confirmedTeamRoleId)) {
+        alreadyHad++;
+      } else {
+        const ok = await member.roles
+          .add(tourney.confirmedTeamRoleId, `Group ${groupNumber} role sync by ${interaction.user.id}`)
+          .then(() => true)
+          .catch(() => false);
+        if (ok) assigned++;
+        else missing++;
+      }
+    }
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          `Roles Synced — Group ${groupNumber}`,
+          `Checked **${teams.length}** team(s) for <@&${tourney.confirmedTeamRoleId}>:\n• Assigned: **${assigned}**\n• Already had role: **${alreadyHad}**\n• Skipped / left server: **${missing}**`
+        ),
+      ],
+    });
+    return;
+  }
+
+  if (action === 'edit') {
+    const modal = new ModalBuilder()
+      .setCustomId(`tgroup_edit_modal:${tourney.id}:${groupNumber}`)
+      .setTitle(`Edit Group ${groupNumber} Slotlist`);
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('slot_number')
+          .setLabel('Slot Number (1–20)')
+          .setPlaceholder('1')
+          .setStyle(TextInputStyle.Short)
+          .setMaxLength(2)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('new_name')
+          .setLabel('New Unique Team Name')
+          .setPlaceholder('Team INFERNO ARC')
+          .setStyle(TextInputStyle.Short)
+          .setMaxLength(60)
+          .setRequired(true)
+      )
+    );
+    await interaction.showModal(modal);
+    return;
+  }
+
+  if (action === 'remove') {
+    const modal = new ModalBuilder()
+      .setCustomId(`tgroup_remove_modal:${tourney.id}:${groupNumber}`)
+      .setTitle(`Remove Team — Group ${groupNumber}`);
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('slot_number')
+          .setLabel('Slot Number to Remove (1–20)')
+          .setPlaceholder('1')
+          .setStyle(TextInputStyle.Short)
+          .setMaxLength(2)
+          .setRequired(true)
+      )
+    );
+    await interaction.showModal(modal);
+  }
+}
+
+export async function handleTourneyGroupModal(
+  interaction: ModalSubmitInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [prefix, tourneyId, groupStr] = interaction.customId.split(':');
+  const groupNumber = Number(groupStr);
+  if (!tourneyId || !Number.isInteger(groupNumber) || groupNumber < 1) return;
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Owner / Admin Only', 'Only the **Bot Owner** or **Server Admin** can edit group slotlists.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const slotNumber = Number(interaction.fields.getTextInputValue('slot_number').trim().replace(/^0+/, '') || '0');
+  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 20) {
+    await interaction.reply({
+      embeds: [EmbedFactory.error('Invalid Slot Number', 'Enter a slot number between **1** and **20**.')],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (prefix === 'tgroup_edit_modal') {
+    const newName = interaction.fields.getTextInputValue('new_name').trim();
+    await interaction.deferReply({ ephemeral: true });
+    const res = await client.services.tourneySetup.editSlotTeamName(
+      tourneyId,
+      groupNumber,
+      slotNumber,
+      newName
+    );
+    if (!res.ok) {
+      await interaction.editReply({ embeds: [EmbedFactory.error('Edit Failed', res.reason)] });
+      return;
+    }
+    await client.services.tourneySetup.syncDiscordAfterRename(interaction.guild, res.tourney, res.team);
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          'Slot Updated',
+          `Group ${groupNumber}, Slot ${String(slotNumber).padStart(2, '0')} (Team #${res.team.teamNumber}) renamed to **${res.team.teamName}**.`
+        ),
+      ],
+    });
+    return;
+  }
+
+  if (prefix === 'tgroup_remove_modal') {
+    await interaction.deferReply({ ephemeral: true });
+    const res = await client.services.tourneySetup.removeTeamBySlot(
+      tourneyId,
+      groupNumber,
+      slotNumber
+    );
+    if (!res.ok) {
+      await interaction.editReply({ embeds: [EmbedFactory.error('Remove Failed', res.reason)] });
+      return;
+    }
+    await client.services.tourneySetup.syncDiscordAfterCancel(interaction.guild, res.tourney, res.team);
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          'Team Removed',
+          `Removed **Team #${res.team.teamNumber} — ${res.team.teamName}** from Group ${groupNumber}, Slot ${String(slotNumber).padStart(2, '0')}.\nSlot is now reset to ❌ and player tags are released.`
+        ),
+      ],
+    });
   }
 }

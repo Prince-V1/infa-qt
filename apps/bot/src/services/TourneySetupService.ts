@@ -103,31 +103,72 @@ export function parseRegistrationMessage(
   };
 }
 
+function formatSlotDate(date?: Date): string {
+  const target = date ?? new Date();
+  return target.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
 export function buildGroupEmbedContent(
   tourneyName: string,
   groupNumber: number,
   teams: Array<{ slotNumber: number; teamName: string; ownerId: string }>,
-  maxSlotsInGroup = 20
+  maxSlotsInGroup = 20,
+  createdDate?: Date
 ): EmbedBuilder {
   const bySlot = new Map<number, { teamName: string; ownerId: string }>();
   for (const t of teams) bySlot.set(t.slotNumber, { teamName: t.teamName, ownerId: t.ownerId });
 
-  const lines: string[] = [];
+  const lines: string[] = [
+    `↳ Slots: \`${teams.length}/${maxSlotsInGroup}\` • Run date: \`${formatSlotDate(createdDate)}\``,
+    '',
+  ];
   for (let slot = 1; slot <= maxSlotsInGroup; slot++) {
+    const padded = String(slot).padStart(2, '0');
     const entry = bySlot.get(slot);
     if (entry) {
-      lines.push(`Slot ${slot}: **${entry.teamName}** — <@${entry.ownerId}>`);
+      lines.push(`Slot ${padded}. → **${entry.teamName}** — <@${entry.ownerId}>`);
     } else {
-      lines.push(`Slot ${slot}: ❌`);
+      lines.push(`Slot ${padded}. → ❌`);
     }
   }
 
   return new EmbedBuilder()
-    .setColor(0x10b981)
-    .setTitle(`Group ${groupNumber} — ${tourneyName}`)
+    .setColor(0xeab308)
+    .setTitle(`Slotlist Of Group ${groupNumber} — ${tourneyName}`)
     .setDescription(lines.join('\n'))
-    .setFooter({ text: `INFA QT • ${teams.length}/${maxSlotsInGroup} filled` })
-    .setTimestamp();
+    .setFooter({ text: 'INFA QT • Esports Slotlist' });
+}
+
+export function buildGroupComponents(
+  tourneyId: string,
+  groupNumber: number
+): ActionRowBuilder<ButtonBuilder>[] {
+  const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`tgroup:refresh:${tourneyId}:${groupNumber}`)
+      .setLabel('Refresh Slot List')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`tgroup:syncroles:${tourneyId}:${groupNumber}`)
+      .setLabel('Sync Roles')
+      .setStyle(ButtonStyle.Secondary)
+  );
+  const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`tgroup:edit:${tourneyId}:${groupNumber}`)
+      .setLabel('Edit Slotlist')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`tgroup:remove:${tourneyId}:${groupNumber}`)
+      .setLabel('Remove Team')
+      .setStyle(ButtonStyle.Danger)
+  );
+  return [row1, row2];
 }
 
 export function buildSlotManagerComponents(tourneyId: string): ActionRowBuilder<ButtonBuilder>[] {
@@ -593,7 +634,8 @@ export class TourneySetupService {
     // Post initial group embeds & save group records
     for (const g of groupChannels) {
       const msg = await g.channel.send({
-        embeds: [buildGroupEmbedContent(params.name, g.groupNumber, [], 20)],
+        embeds: [buildGroupEmbedContent(params.name, g.groupNumber, [], 20, createdTourney.createdAt)],
+        components: buildGroupComponents(createdTourney.id, g.groupNumber),
       });
       await this.db.managedTournamentGroup.create({
         data: {
@@ -611,7 +653,7 @@ export class TourneySetupService {
     return { ...createdTourney, slotManagerMessageId: slotManagerMsg.id };
   }
 
-  private async refreshGroupEmbed(guild: Guild, tourneyId: string, groupNumber: number): Promise<void> {
+  public async refreshGroupEmbed(guild: Guild, tourneyId: string, groupNumber: number): Promise<void> {
     const [tourney, group, teams] = await Promise.all([
       this.db.managedTournament.findUnique({ where: { id: tourneyId } }),
       this.db.managedTournamentGroup.findUnique({
@@ -633,17 +675,24 @@ export class TourneySetupService {
       tourney.totalSlots !== null
         ? Math.min(20, Math.max(1, tourney.totalSlots - (groupNumber - 1) * 20))
         : 20;
-    const embed = buildGroupEmbedContent(tourney.name, groupNumber, teams, maxSlotsInGroup);
+    const embed = buildGroupEmbedContent(
+      tourney.name,
+      groupNumber,
+      teams,
+      maxSlotsInGroup,
+      tourney.createdAt
+    );
+    const components = buildGroupComponents(tourney.id, groupNumber);
 
     if (group.embedMessageId) {
       const existingMsg = await ch.messages.fetch(group.embedMessageId).catch(() => null);
       if (existingMsg) {
-        await existingMsg.edit({ embeds: [embed] }).catch(() => undefined);
+        await existingMsg.edit({ embeds: [embed], components }).catch(() => undefined);
         return;
       }
     }
 
-    const sent = await ch.send({ embeds: [embed] }).catch(() => null);
+    const sent = await ch.send({ embeds: [embed], components }).catch(() => null);
     if (sent) {
       await this.db.managedTournamentGroup.update({
         where: { id: group.id },
@@ -656,14 +705,14 @@ export class TourneySetupService {
     guild: Guild,
     tourney: ManagedTournament,
     groupNumber: number
-  ): Promise<void> {
+  ): Promise<string | null> {
     const existing = await this.db.managedTournamentGroup.findUnique({
       where: { tourneyId_groupNumber: { tourneyId: tourney.id, groupNumber } },
     });
-    if (existing) return;
+    if (existing) return existing.channelId;
 
     const me = guild.members.me ?? (await guild.members.fetchMe().catch(() => null));
-    if (!me) return;
+    if (!me) return null;
     const settings = await this.db.guildSettings.findUnique({ where: { guildId: guild.id } });
     const overwrites = tourney.groupsPublic
       ? [
@@ -698,7 +747,8 @@ export class TourneySetupService {
       tourney.createdBy
     );
     const msg = await gCh.send({
-      embeds: [buildGroupEmbedContent(tourney.name, groupNumber, [], 20)],
+      embeds: [buildGroupEmbedContent(tourney.name, groupNumber, [], 20, tourney.createdAt)],
+      components: buildGroupComponents(tourney.id, groupNumber),
     });
     await this.db.managedTournamentGroup.create({
       data: {
@@ -708,6 +758,7 @@ export class TourneySetupService {
         embedMessageId: msg.id,
       },
     });
+    return gCh.id;
   }
 
   /**
@@ -931,6 +982,77 @@ export class TourneySetupService {
     });
   }
 
+  public async editSlotTeamName(
+    tourneyId: string,
+    groupNumber: number,
+    slotNumber: number,
+    newName: string
+  ): Promise<
+    | { ok: true; team: ManagedTournamentTeam; tourney: ManagedTournament }
+    | { ok: false; reason: string }
+  > {
+    const cleanName = newName.replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (cleanName.length < 2) {
+      return { ok: false, reason: 'Team name must be at least 2 characters.' };
+    }
+    const normalizedName = cleanName.toLowerCase();
+
+    return this.db.$transaction(async (tx) => {
+      const tourney = await tx.managedTournament.findUnique({ where: { id: tourneyId } });
+      if (!tourney) return { ok: false as const, reason: 'Tournament not found.' };
+
+      const team = await tx.managedTournamentTeam.findUnique({
+        where: { tourneyId_groupNumber_slotNumber: { tourneyId, groupNumber, slotNumber } },
+      });
+      if (!team) {
+        return {
+          ok: false as const,
+          reason: `Slot ${String(slotNumber).padStart(2, '0')} in Group ${groupNumber} is currently empty.`,
+        };
+      }
+
+      const conflict = await tx.managedTournamentTeam.findUnique({
+        where: { tourneyId_teamNameNormalized: { tourneyId, teamNameNormalized: normalizedName } },
+      });
+      if (conflict && conflict.id !== team.id) {
+        return { ok: false as const, reason: `Team name **${conflict.teamName}** is already taken.` };
+      }
+
+      const updated = await tx.managedTournamentTeam.update({
+        where: { id: team.id },
+        data: { teamName: cleanName, teamNameNormalized: normalizedName },
+      });
+      return { ok: true as const, team: updated, tourney };
+    });
+  }
+
+  public async removeTeamBySlot(
+    tourneyId: string,
+    groupNumber: number,
+    slotNumber: number
+  ): Promise<
+    | { ok: true; team: ManagedTournamentTeam; tourney: ManagedTournament }
+    | { ok: false; reason: string }
+  > {
+    return this.db.$transaction(async (tx) => {
+      const tourney = await tx.managedTournament.findUnique({ where: { id: tourneyId } });
+      if (!tourney) return { ok: false as const, reason: 'Tournament not found.' };
+
+      const team = await tx.managedTournamentTeam.findUnique({
+        where: { tourneyId_groupNumber_slotNumber: { tourneyId, groupNumber, slotNumber } },
+      });
+      if (!team) {
+        return {
+          ok: false as const,
+          reason: `Slot ${String(slotNumber).padStart(2, '0')} in Group ${groupNumber} is already empty.`,
+        };
+      }
+
+      await tx.managedTournamentTeam.delete({ where: { id: team.id } }); // cascades player tags
+      return { ok: true as const, team, tourney };
+    });
+  }
+
   public async syncDiscordAfterCancel(guild: Guild, tourney: ManagedTournament, team: ManagedTournamentTeam): Promise<void> {
     const member = await guild.members.fetch(team.ownerId).catch(() => null);
     if (member && member.roles.cache.has(tourney.confirmedTeamRoleId)) {
@@ -994,10 +1116,11 @@ export class TourneySetupService {
   public async repostSlotManagerPanel(
     guild: Guild,
     prefixRaw: string
-  ): Promise<{ tourney: ManagedTournament; channelId: string }> {
+  ): Promise<{ tourney: ManagedTournament; channelId: string; groupsRefreshed: number }> {
     const prefix = sanitizePrefix(prefixRaw);
     const tourney = await this.db.managedTournament.findUnique({
       where: { guildId_prefix: { guildId: guild.id, prefix } },
+      include: { groups: true },
     });
     if (!tourney) {
       throw new Error(`No tournament found with prefix \`${prefix}\`.`);
@@ -1023,8 +1146,37 @@ export class TourneySetupService {
       where: { id: tourney.id },
       data: { slotManagerMessageId: sent.id },
     });
+
+    // Recover any group channels created under the private category if DB rows are missing
+    const knownGroups = new Set(tourney.groups.map((g) => g.groupNumber));
+    await guild.channels.fetch().catch(() => undefined);
+    const escapedPrefix = tourney.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const groupNameRegex = new RegExp(`^${escapedPrefix}[｜-]group-(\\d+)$`, 'i');
+    for (const c of guild.channels.cache.values()) {
+      if (c.type !== ChannelType.GuildText || c.parentId !== tourney.privateCategoryId) continue;
+      const m = c.name.match(groupNameRegex);
+      if (!m) continue;
+      const groupNum = Number(m[1]);
+      if (!Number.isInteger(groupNum) || groupNum < 1 || knownGroups.has(groupNum)) continue;
+      await this.db.managedTournamentGroup
+        .create({
+          data: {
+            tourneyId: tourney.id,
+            groupNumber: groupNum,
+            channelId: c.id,
+          },
+        })
+        .catch(() => undefined);
+      knownGroups.add(groupNum);
+    }
+
+    const sortedGroups = [...knownGroups].sort((a, b) => a - b);
+    for (const gNum of sortedGroups) {
+      await this.refreshGroupEmbed(guild, tourney.id, gNum);
+    }
+
     this.invalidateCache();
-    return { tourney: updated, channelId: ch.id };
+    return { tourney: updated, channelId: ch.id, groupsRefreshed: sortedGroups.length };
   }
 
   public async toggleGroupsVisibility(
@@ -1314,7 +1466,11 @@ export class TourneySetupService {
       }
 
       // Ensure group channel exists (supports Limited auto-expanding groups!)
-      await this.ensureGroupChannelExists(message.guild, tourney, team.groupNumber);
+      const groupChannelId = await this.ensureGroupChannelExists(
+        message.guild,
+        tourney,
+        team.groupNumber
+      );
       await this.refreshGroupEmbed(message.guild, tourney.id, team.groupNumber);
 
       // Post sequential record to private #confirmed-teams (Owner/Admin only)
@@ -1328,7 +1484,7 @@ export class TourneySetupService {
             embeds: [
               EmbedFactory.success(
                 `Team #${team.teamNumber}`,
-                `**Team Name:** ${team.teamName}\n**Owner:** <@${team.ownerId}> (\`${team.ownerId}\`)\n**Players:** ${playersText}\n**Placement:** Group ${team.groupNumber}, Slot ${team.slotNumber}`
+                `**Team Name:** ${team.teamName}\n**Owner:** <@${team.ownerId}> (\`${team.ownerId}\`)\n**Players:** ${playersText}\n**Placement:** Group ${team.groupNumber}, Slot ${String(team.slotNumber).padStart(2, '0')}`
               ),
             ],
           })
@@ -1341,12 +1497,21 @@ export class TourneySetupService {
         }
       }
 
+      const paddedSlot = String(team.slotNumber).padStart(2, '0');
+      const groupLine =
+        tourney.groupsPublic && groupChannelId
+          ? `**Group:** Group ${team.groupNumber} (<#${groupChannelId}>)\n**Slot:** Slot ${paddedSlot}`
+          : `**Group:** Group ${team.groupNumber}\n**Slot:** Slot ${paddedSlot}`;
+      const groupNote = tourney.groupsPublic
+        ? `Check the live slotlist in <#${groupChannelId}> or manage your slot in <#${tourney.slotManagerChannelId}>.`
+        : `Manage your slot or view **My Groups** in <#${tourney.slotManagerChannelId}>. *(Group channels stay private until staff unlocks them.)*`;
+
       await message
         .reply({
           embeds: [
             EmbedFactory.success(
               `Team #${team.teamNumber} Confirmed`,
-              `**Team Name:** ${team.teamName}\n**Owner:** <@${team.ownerId}>\n**Role:** <@&${tourney.confirmedTeamRoleId}>\n\nConfirmed — you can participate now! Manage your slot in <#${tourney.slotManagerChannelId}>.`
+              `**Team Name:** ${team.teamName}\n**Owner:** <@${team.ownerId}>\n${groupLine}\n**Role:** <@&${tourney.confirmedTeamRoleId}>\n\nConfirmed — you can participate now!\n${groupNote}`
             ),
           ],
         })

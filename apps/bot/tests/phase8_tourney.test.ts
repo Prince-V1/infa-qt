@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ensureGuildInitialized } from '@infa-qt/db';
 import { createTestDatabase, type TestDbContext } from '@infa-qt/db/test-harness';
 import {
+  buildGroupComponents,
   buildGroupEmbedContent,
   buildSlotManagerComponents,
   buildSlotManagerEmbed,
@@ -86,7 +87,7 @@ describe('Phase 8 — TTournament Setup, 20-Team Groups, Unique Tags & Slot Mana
     expect(missing.ok).toBe(false);
   });
 
-  it('builds exact Group embed (Slot 1..20 with ❌ for empty slots) and Slot Manager panel buttons', () => {
+  it('builds exact Group embed (Slot 01..20 with ❌ for empty slots), Group buttons, and Slot Manager panel buttons', () => {
     const gEmbed = buildGroupEmbedContent(
       'INFERNO ARC 30K Cup',
       1,
@@ -94,13 +95,29 @@ describe('Phase 8 — TTournament Setup, 20-Team Groups, Unique Tags & Slot Mana
         { slotNumber: 1, teamName: 'Team INFERNO ARC', ownerId: '100000000000000001' },
         { slotNumber: 2, teamName: 'Team Havoc 4 Esports', ownerId: '100000000000000002' },
       ],
-      20
+      20,
+      new Date('2026-12-25T12:00:00Z')
     ).toJSON();
 
-    expect(gEmbed.description).toContain('Slot 1: **Team INFERNO ARC** — <@100000000000000001>');
-    expect(gEmbed.description).toContain('Slot 2: **Team Havoc 4 Esports** — <@100000000000000002>');
-    expect(gEmbed.description).toContain('Slot 3: ❌');
-    expect(gEmbed.description).toContain('Slot 20: ❌');
+    expect(gEmbed.title).toBe('Slotlist Of Group 1 — INFERNO ARC 30K Cup');
+    expect(gEmbed.color).toBe(0xeab308);
+    expect(gEmbed.description).toContain('↳ Slots: `2/20` • Run date: `');
+    expect(gEmbed.description).toContain('Slot 01. → **Team INFERNO ARC** — <@100000000000000001>');
+    expect(gEmbed.description).toContain('Slot 02. → **Team Havoc 4 Esports** — <@100000000000000002>');
+    expect(gEmbed.description).toContain('Slot 03. → ❌');
+    expect(gEmbed.description).toContain('Slot 20. → ❌');
+
+    const groupRows = buildGroupComponents(tourneyId, 1).map((r) => r.toJSON());
+    const groupButtons = groupRows.flatMap((r) => r.components);
+    expect(groupButtons.map((c) => ('label' in c ? c.label : ''))).toEqual([
+      'Refresh Slot List',
+      'Sync Roles',
+      'Edit Slotlist',
+      'Remove Team',
+    ]);
+    for (const b of groupButtons) {
+      expect('emoji' in b ? b.emoji : undefined).toBeUndefined();
+    }
 
     const smEmbed = buildSlotManagerEmbed({
       prefix: '30k',
@@ -212,5 +229,21 @@ describe('Phase 8 — TTournament Setup, 20-Team Groups, Unique Tags & Slot Mana
       expect(replacement.team.slotNumber).toBe(1);
       expect(replacement.team.teamNumber).toBe(22);
     }
+
+    // Admin slot-level edit & remove (Group 1, Slot 1 -> Reborn Squad)
+    const emptyEdit = await svc.editSlotTeamName(tourneyId, 2, 19, 'Ghost Squad');
+    expect(emptyEdit.ok).toBe(false);
+    const dupSlotEdit = await svc.editSlotTeamName(tourneyId, 1, 1, 'team 2');
+    expect(dupSlotEdit.ok).toBe(false);
+    const okSlotEdit = await svc.editSlotTeamName(tourneyId, 1, 1, 'Reborn Legends');
+    expect(okSlotEdit.ok).toBe(true);
+    if (okSlotEdit.ok) expect(okSlotEdit.team.teamName).toBe('Reborn Legends');
+
+    const removed = await svc.removeTeamBySlot(tourneyId, 1, 1);
+    expect(removed.ok).toBe(true);
+    if (removed.ok) expect(removed.team.teamName).toBe('Reborn Legends');
+
+    const removeAgain = await svc.removeTeamBySlot(tourneyId, 1, 1);
+    expect(removeAgain.ok).toBe(false);
   });
 });

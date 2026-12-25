@@ -20,6 +20,8 @@ import {
 } from '../services/TModSuite.js';
 import {
   handleCategoryDeleteButton,
+  handleTourneyGroupButton,
+  handleTourneyGroupModal,
   handleTourneySetupButton,
   handleTourneySetupModal,
   handleTourneySetupSelect,
@@ -225,6 +227,8 @@ export async function handleInteraction(
         await handleTourneySetupButton(interaction, client);
       } else if (interaction.customId.startsWith('tslot:')) {
         await handleTourneySlotButton(interaction, client);
+      } else if (interaction.customId.startsWith('tgroup:')) {
+        await handleTourneyGroupButton(interaction, client);
       } else if (interaction.customId.startsWith('tcatdel:')) {
         await handleCategoryDeleteButton(interaction, client);
       }
@@ -243,6 +247,11 @@ export async function handleInteraction(
         interaction.customId.startsWith('tslot_swap_modal:')
       ) {
         await handleTourneySlotModal(interaction, client);
+      } else if (
+        interaction.customId.startsWith('tgroup_edit_modal:') ||
+        interaction.customId.startsWith('tgroup_remove_modal:')
+      ) {
+        await handleTourneyGroupModal(interaction, client);
       }
       return;
     }
