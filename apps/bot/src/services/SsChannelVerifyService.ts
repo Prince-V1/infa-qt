@@ -289,7 +289,7 @@ export function matchTargetFromOcrText(
   };
 }
 
-interface DualPassOcrExtractor extends SocialOcrExtractor {
+export interface DualPassOcrExtractor extends SocialOcrExtractor {
   warmup?(): void;
   extractTextPass?(imageBuffer: Buffer, pass: 'primary' | 'sparse'): Promise<{ text: string; confidence: number }>;
 }
@@ -301,7 +301,7 @@ interface DualPassOcrExtractor extends SocialOcrExtractor {
  * - Pass 2 (fallback only if Pass 1 didn't match): binarized high-contrast PNG (width 1300, PSM.SPARSE_TEXT)
  *   to catch isolated UI pill buttons like "Following" and small handles.
  */
-class SerializedTesseractExtractor implements DualPassOcrExtractor {
+export class SerializedTesseractExtractor implements DualPassOcrExtractor {
   private chain: Promise<unknown> = Promise.resolve();
   private workerPromise: Promise<Awaited<ReturnType<typeof createWorker>>> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -402,7 +402,7 @@ class SerializedTesseractExtractor implements DualPassOcrExtractor {
 
 export class SsChannelVerifyService {
   private readonly cache = new Map<string, SsChannelConfigCache>();
-  private readonly extractor: DualPassOcrExtractor;
+  public readonly extractor: DualPassOcrExtractor;
   private readonly openaiApiKey?: string;
   private readonly geminiApiKey?: string;
 

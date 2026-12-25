@@ -204,6 +204,7 @@ model Guild {
   userModPermissions       UserModPermission[]
   ssVerifyProgress         SsVerifyProgress[]
   confirmedTeams           ConfirmedTeam[]
+  managedTournaments       ManagedTournament[]
   idpDispatches            IdpDispatch[]
   regPanels                RegistrationPanel[]
   reports                  Report[]
@@ -1029,4 +1030,114 @@ model ConfirmedTeam {
   @@unique([guildId, ownerId])
   @@unique([guildId, teamNameNormalized])
   @@index([guildId])
+}
+
+model ManagedTournament {
+  id                      String   @id @default(cuid())
+  guildId                 String
+  guild                   Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  shortCode               String
+  name                    String
+  prefix                  String
+  gameName                String   @default("BGMI")
+  mode                    String   @default("SQUAD")
+  perspective             String   @default("TPP")
+  totalSlots              Int?
+  displaySlots            String   @default("Limited")
+  prizePool               String
+  instaHandle             String   @default("infernoarc.in")
+  requiredSsCount         Int      @default(4)
+  ssVerifyRoleId          String
+  confirmedTeamRoleId     String
+  publicCategoryId        String
+  privateCategoryId       String
+  infoChannelId           String
+  updateChannelId         String
+  scheduleChannelId       String
+  roadmapChannelId        String
+  howToRegisterChannelId  String
+  ssVerifyChannelId       String
+  registerHereChannelId   String
+  slotManagerChannelId    String
+  queriesChannelId        String
+  confirmedTeamsChannelId String
+  slotManagerMessageId    String?
+  groupsPublic            Boolean  @default(false)
+  nextTeamNumber          Int      @default(0)
+  createdBy               String
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  groups         ManagedTournamentGroup[]
+  teams          ManagedTournamentTeam[]
+  ssProgress     ManagedTournamentSsProgress[]
+  registeredTags ManagedTournamentPlayerTag[]
+
+  @@unique([guildId, prefix])
+  @@index([guildId])
+}
+
+model ManagedTournamentGroup {
+  id             String            @id @default(cuid())
+  tourneyId      String
+  tourney        ManagedTournament @relation(fields: [tourneyId], references: [id], onDelete: Cascade)
+  groupNumber    Int
+  channelId      String
+  embedMessageId String?
+  createdAt      DateTime          @default(now())
+
+  @@unique([tourneyId, groupNumber])
+  @@index([tourneyId])
+}
+
+model ManagedTournamentTeam {
+  id                    String            @id @default(cuid())
+  tourneyId             String
+  tourney               ManagedTournament @relation(fields: [tourneyId], references: [id], onDelete: Cascade)
+  teamNumber            Int
+  teamName              String
+  teamNameNormalized    String
+  ownerId               String
+  playerIds             String[]
+  groupNumber           Int
+  slotNumber            Int
+  registerMessageId     String?
+  confirmedLogMessageId String?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  tags ManagedTournamentPlayerTag[]
+
+  @@unique([tourneyId, teamNumber])
+  @@unique([tourneyId, teamNameNormalized])
+  @@unique([tourneyId, ownerId])
+  @@unique([tourneyId, groupNumber, slotNumber])
+  @@index([tourneyId, groupNumber])
+}
+
+model ManagedTournamentPlayerTag {
+  id            String                @id @default(cuid())
+  tourneyId     String
+  tourney       ManagedTournament     @relation(fields: [tourneyId], references: [id], onDelete: Cascade)
+  teamId        String
+  team          ManagedTournamentTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  discordUserId String
+  createdAt     DateTime              @default(now())
+
+  @@unique([tourneyId, discordUserId])
+  @@index([tourneyId])
+}
+
+model ManagedTournamentSsProgress {
+  id             String            @id @default(cuid())
+  tourneyId      String
+  tourney        ManagedTournament @relation(fields: [tourneyId], references: [id], onDelete: Cascade)
+  userId         String
+  imageSha256    String
+  perceptualHash String?
+  messageId      String
+  createdAt      DateTime          @default(now())
+
+  @@unique([tourneyId, imageSha256])
+  @@index([tourneyId, userId])
 }

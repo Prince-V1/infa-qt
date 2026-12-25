@@ -16,6 +16,7 @@ import { EmbedFactory } from './embeds/EmbedFactory.js';
 import { renderWelcomeMessage } from './commands/utility/serverSettings.js';
 import { startBotHealthServer } from './server/healthServer.js';
 import { handleAllTCommands, isBotOwnerOrAdminForMentionEveryone } from './services/TModSuite.js';
+import { handleTTournamentTextCommand } from './interactions/tourneySetupInteractions.js';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -336,6 +337,10 @@ async function bootstrap() {
     const handledT = await handleAllTCommands(message, client).catch(() => false);
     if (handledT) return;
 
+    // Handle TTournament Setup & Tgroups public|private <prefix> (Admin / Bot Owner only)
+    const handledTourneyCmd = await handleTTournamentTextCommand(message, client).catch(() => false);
+    if (handledTourneyCmd) return;
+
     // Handle all A-prefix music commands (Aplay, A3d, Alofi, Abassboost, Anightcore, Askip, etc.)
     const handledMusic = await client.services.music.handlePrefixCommand(message, client).catch(() => false);
     if (handledMusic) return;
@@ -358,6 +363,10 @@ async function bootstrap() {
         return;
       }
     }
+
+    // Handle tournament #ss-verify (4 unique SS) & #register-here (Team Name + unique tags)
+    const handledTourneyMsg = await client.services.tourneySetup.handleMessage(message).catch(() => false);
+    if (handledTourneyMsg) return;
 
     // Handle 4-screenshot verification channel & confirmed teams ✅ auto-react
     void client.services.ssChannelVerify.handleMessage(message).catch(() => undefined);

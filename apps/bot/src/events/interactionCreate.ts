@@ -18,6 +18,13 @@ import {
   handleTEsportsSelect,
   handleTPruneButton,
 } from '../services/TModSuite.js';
+import {
+  handleTourneySetupButton,
+  handleTourneySetupModal,
+  handleTourneySetupSelect,
+  handleTourneySlotButton,
+  handleTourneySlotModal,
+} from '../interactions/tourneySetupInteractions.js';
 
 const initializedGuildCache = new Set<string>();
 
@@ -213,6 +220,10 @@ export async function handleInteraction(
         await handleTPruneButton(interaction, client);
       } else if (interaction.customId.startsWith('report:')) {
         await handleReportButton(interaction, client);
+      } else if (interaction.customId.startsWith('tsetup:')) {
+        await handleTourneySetupButton(interaction, client);
+      } else if (interaction.customId.startsWith('tslot:')) {
+        await handleTourneySlotButton(interaction, client);
       }
       return;
     }
@@ -222,6 +233,13 @@ export async function handleInteraction(
         await handleScrimModal(interaction, client);
       } else if (interaction.customId.startsWith('uscrims_launch_modal:')) {
         await handleUScrimModal(interaction, client);
+      } else if (interaction.customId.startsWith('tsetup_modal:')) {
+        await handleTourneySetupModal(interaction, client);
+      } else if (
+        interaction.customId.startsWith('tslot_rename_modal:') ||
+        interaction.customId.startsWith('tslot_swap_modal:')
+      ) {
+        await handleTourneySlotModal(interaction, client);
       }
       return;
     }
@@ -233,6 +251,8 @@ export async function handleInteraction(
         await handleTAllowSelect(interaction, client);
       } else if (interaction.customId.startsWith('tesports:select:')) {
         await handleTEsportsSelect(interaction, client);
+      } else if (interaction.customId.startsWith('tsetup:')) {
+        await handleTourneySetupSelect(interaction, client);
       }
     }
   } catch (err) {

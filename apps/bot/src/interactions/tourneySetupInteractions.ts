@@ -1,0 +1,628 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ModalBuilder,
+  PermissionFlagsBits,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type ButtonInteraction,
+  type GuildMember,
+  type Message,
+  type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
+} from 'discord.js';
+import type { InfaClient } from '../client/InfaClient.js';
+import { EmbedFactory } from '../embeds/EmbedFactory.js';
+import type { TourneyMode, TourneyPerspective } from '../services/TourneySetupService.js';
+
+interface SetupDraft {
+  guildId: string;
+  actorId: string;
+  mode: TourneyMode;
+  perspective: TourneyPerspective;
+  slotsChoice: string; // "10" | "20" | "40" | "60" | "80" | "100" | "LIMITED" | "CUSTOM"
+  expiresAt: number;
+}
+
+const setupDrafts = new Map<string, SetupDraft>();
+
+function getOrCreateDraft(draftId: string, guildId: string, actorId: string): SetupDraft {
+  const existing = setupDrafts.get(draftId);
+  if (existing && existing.expiresAt > Date.now()) return existing;
+  const fresh: SetupDraft = {
+    guildId,
+    actorId,
+    mode: 'SQUAD',
+    perspective: 'TPP',
+    slotsChoice: '100',
+    expiresAt: Date.now() + 15 * 60_000,
+  };
+  setupDrafts.set(draftId, fresh);
+  return fresh;
+}
+
+async function isAdminOrOwner(
+  client: InfaClient,
+  guildId: string,
+  userId: string,
+  guildOwnerId: string | undefined,
+  permBitfield: bigint | undefined,
+  roleIds: string[]
+): Promise<boolean> {
+  if (client.services.permissions.isBotOwner(userId)) return true;
+  if (guildOwnerId && guildOwnerId === userId) return true;
+  if (permBitfield !== undefined && (permBitfield & PermissionFlagsBits.Administrator) === PermissionFlagsBits.Administrator) {
+    return true;
+  }
+  const settings = await client.services.db.guildSettings
+    .findUnique({ where: { guildId }, select: { adminRoleIds: true } })
+    .catch(() => null);
+  if (!settings) return false;
+  return roleIds.some((id) => settings.adminRoleIds.includes(id));
+}
+
+function extractRoles(member: ButtonInteraction['member'] | ModalSubmitInteraction['member'] | StringSelectMenuInteraction['member'] | Message['member']): string[] {
+  if (!member) return [];
+  if (Array.isArray(member.roles)) return member.roles;
+  return [...(member as GuildMember).roles.cache.keys()];
+}
+
+function buildSetupWizardPayload(draftId: string, draft: SetupDraft) {
+  const modeRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`tsetup:mode:${draftId}`)
+      .setPlaceholder(`Mode: ${draft.mode}`)
+      .addOptions(
+        { label: 'Squad (4 Players)', value: 'SQUAD', default: draft.mode === 'SQUAD' },
+        { label: 'Duo (2 Players)', value: 'DUO', default: draft.mode === 'DUO' },
+        { label: 'Solo (1 Player)', value: 'SOLO', default: draft.mode === 'SOLO' }
+      )
+  );
+
+  const perspRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`tsetup:persp:${draftId}`)
+      .setPlaceholder(`Perspective: ${draft.perspective}`)
+      .addOptions(
+        { label: 'TPP (Third Person)', value: 'TPP', default: draft.perspective === 'TPP' },
+        { label: 'FPP (First Person)', value: 'FPP', default: draft.perspective === 'FPP' }
+      )
+  );
+
+  const slotsRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`tsetup:slots:${draftId}`)
+      .setPlaceholder(`Slots: ${draft.slotsChoice}`)
+      .addOptions(
+        { label: '10 Slots (1 Group)', value: '10', default: draft.slotsChoice === '10' },
+        { label: '20 Slots (1 Group)', value: '20', default: draft.slotsChoice === '20' },
+        { label: '40 Slots (2 Groups)', value: '40', default: draft.slotsChoice === '40' },
+        { label: '60 Slots (3 Groups)', value: '60', default: draft.slotsChoice === '60' },
+        { label: '80 Slots (4 Groups)', value: '80', default: draft.slotsChoice === '80' },
+        { label: '100 Slots (5 Groups)', value: '100', default: draft.slotsChoice === '100' },
+        { label: 'Limited (Auto-expanding Groups)', value: 'LIMITED', default: draft.slotsChoice === 'LIMITED' },
+        { label: 'Custom Slot Count', value: 'CUSTOM', default: draft.slotsChoice === 'CUSTOM' }
+      )
+  );
+
+  const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`tsetup:launch:${draftId}`)
+      .setLabel('Enter Details & Create Tournament')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`tsetup:cancel:${draftId}`)
+      .setLabel('Cancel')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  const embed = EmbedFactory.info(
+    'Tournament Setup Wizard',
+    `Select **Mode**, **Perspective**, and **Slots**, then click **Enter Details & Create Tournament**.\n\n` +
+      `• **Mode:** \`${draft.mode}\`\n` +
+      `• **Perspective:** \`${draft.perspective}\`\n` +
+      `• **Slots:** \`${draft.slotsChoice}\`\n\n` +
+      `Creates **2 roles**, **9 public channels** (only \`queries\` open initially), a **private \`#confirmed-teams\` channel**, and private **20-team group channels**.`
+  );
+
+  return { embeds: [embed], components: [modeRow, perspRow, slotsRow, btnRow] };
+}
+
+/**
+ * Handles text commands:
+ * - "TTournament Setup" (opens interactive wizard)
+ * - "Tgroups public <prefix>" / "Tgroups private <prefix>" (toggles group channel visibility)
+ */
+export async function handleTTournamentTextCommand(
+  message: Message,
+  client: InfaClient
+): Promise<boolean> {
+  if (!message.guild || !message.guildId || message.author.bot) return false;
+  const trimmed = message.content.trim();
+
+  const isSetupTrigger = /^t\s*tournament\s+setup$/i.test(trimmed) || /^ttournamentsetup$/i.test(trimmed);
+  const groupToggleMatch = trimmed.match(/^tgroups\s+(public|private)\s+([a-z0-9-]+)$/i);
+  if (!isSetupTrigger && !groupToggleMatch) return false;
+
+  const allowed = await isAdminOrOwner(
+    client,
+    message.guildId,
+    message.author.id,
+    message.guild.ownerId,
+    message.member?.permissions.bitfield,
+    extractRoles(message.member)
+  );
+  if (!allowed) {
+    await message
+      .reply({ embeds: [EmbedFactory.error('Permission Denied', 'Only the **Bot Owner** or **Server Admin** can use this command.')] })
+      .catch(() => undefined);
+    return true;
+  }
+
+  if (groupToggleMatch) {
+    const makePublic = groupToggleMatch[1]!.toLowerCase() === 'public';
+    const prefix = groupToggleMatch[2]!;
+    try {
+      const res = await client.services.tourneySetup.toggleGroupsVisibility(
+        message.guild,
+        prefix,
+        makePublic
+      );
+      await message.reply({
+        embeds: [
+          EmbedFactory.success(
+            `Groups Set to ${makePublic ? 'PUBLIC' : 'PRIVATE'}`,
+            `Updated **${res.updatedCount}** group channel(s) for **${res.tourney.name}** (\`${res.tourney.prefix}\`).\n*Note: \`#confirmed-teams\` remains private (Owner/Admin only).*`
+          ),
+        ],
+      });
+    } catch (err) {
+      await message.reply({
+        embeds: [EmbedFactory.error('Update Failed', err instanceof Error ? err.message : 'Failed to update group visibility.')],
+      });
+    }
+    return true;
+  }
+
+  const draftId = `${message.guildId}_${Date.now().toString(36)}`;
+  const draft = getOrCreateDraft(draftId, message.guildId, message.author.id);
+  await message.reply(buildSetupWizardPayload(draftId, draft));
+  return true;
+}
+
+export async function handleTourneySetupSelect(
+  interaction: StringSelectMenuInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, field, draftId] = interaction.customId.split(':');
+  if (!draftId) return;
+
+  const draft = getOrCreateDraft(draftId, interaction.guildId, interaction.user.id);
+  if (draft.actorId !== interaction.user.id && !client.services.permissions.isBotOwner(interaction.user.id)) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Not Your Setup', 'Only the admin who opened this wizard can edit it.')], ephemeral: true });
+    return;
+  }
+
+  const val = interaction.values[0];
+  if (field === 'mode' && (val === 'SOLO' || val === 'DUO' || val === 'SQUAD')) {
+    draft.mode = val;
+  } else if (field === 'persp' && (val === 'TPP' || val === 'FPP')) {
+    draft.perspective = val;
+  } else if (field === 'slots' && val) {
+    draft.slotsChoice = val;
+  }
+  draft.expiresAt = Date.now() + 15 * 60_000;
+
+  await interaction.update(buildSetupWizardPayload(draftId, draft));
+}
+
+export async function handleTourneySetupButton(
+  interaction: ButtonInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, action, draftId] = interaction.customId.split(':');
+  if (!draftId) return;
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Permission Denied', "You don't have permission to use this.")], ephemeral: true });
+    return;
+  }
+
+  if (action === 'cancel') {
+    setupDrafts.delete(draftId);
+    await interaction.update({ embeds: [EmbedFactory.info('Setup Cancelled', 'Tournament setup was cancelled.')], components: [] });
+    return;
+  }
+
+  if (action === 'launch') {
+    const draft = getOrCreateDraft(draftId, interaction.guildId, interaction.user.id);
+    const modal = new ModalBuilder()
+      .setCustomId(`tsetup_modal:${draftId}`)
+      .setTitle('Tournament Setup Details');
+
+    const nameInput = new TextInputBuilder()
+      .setCustomId('name')
+      .setLabel('Tournament Name')
+      .setPlaceholder('INFERNO ARC 30K Cup')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true);
+
+    const prefixInput = new TextInputBuilder()
+      .setCustomId('prefix')
+      .setLabel('Channel & Role Prefix (e.g. 30k)')
+      .setPlaceholder('30k')
+      .setStyle(TextInputStyle.Short)
+      .setMaxLength(14)
+      .setRequired(true);
+
+    const gameInput = new TextInputBuilder()
+      .setCustomId('game')
+      .setLabel('Game Name')
+      .setValue('BGMI')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true);
+
+    const prizeInput = new TextInputBuilder()
+      .setCustomId('prize')
+      .setLabel('Prize Pool (Amount & Type)')
+      .setPlaceholder('₹30,000 Cash')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true);
+
+    const instaSlotsLabel =
+      draft.slotsChoice === 'CUSTOM'
+        ? 'Instagram Handle | Slot Count (e.g. infernoarc.in | 60)'
+        : 'Instagram Handle to Verify';
+    const instaSlotsInput = new TextInputBuilder()
+      .setCustomId('insta_slots')
+      .setLabel(instaSlotsLabel.slice(0, 45))
+      .setValue(draft.slotsChoice === 'CUSTOM' ? 'infernoarc.in | 60' : 'infernoarc.in')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true);
+
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(prefixInput),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(gameInput),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(prizeInput),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(instaSlotsInput)
+    );
+
+    await interaction.showModal(modal);
+  }
+}
+
+export async function handleTourneySetupModal(
+  interaction: ModalSubmitInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, draftId] = interaction.customId.split(':');
+  if (!draftId) return;
+
+  const allowed = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    extractRoles(interaction.member)
+  );
+  if (!allowed) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Permission Denied', "You don't have permission to run this setup.")], ephemeral: true });
+    return;
+  }
+
+  const draft = getOrCreateDraft(draftId, interaction.guildId, interaction.user.id);
+  const name = interaction.fields.getTextInputValue('name').trim();
+  const prefix = interaction.fields.getTextInputValue('prefix').trim();
+  const gameName = interaction.fields.getTextInputValue('game').trim();
+  const prizePool = interaction.fields.getTextInputValue('prize').trim();
+  const instaSlotsRaw = interaction.fields.getTextInputValue('insta_slots').trim();
+
+  let instaHandle = instaSlotsRaw;
+  let totalSlots: number | null = null;
+  if (draft.slotsChoice === 'LIMITED') {
+    totalSlots = null;
+  } else if (draft.slotsChoice === 'CUSTOM') {
+    const [hPart, sPart] = instaSlotsRaw.split('|').map((s) => s.trim());
+    instaHandle = hPart || 'infernoarc.in';
+    const parsedSlots = Number(sPart);
+    if (!Number.isInteger(parsedSlots) || parsedSlots < 2 || parsedSlots > 500) {
+      await interaction.reply({
+        embeds: [EmbedFactory.error('Invalid Slot Count', 'Provide slots after `|`, e.g. `infernoarc.in | 60` (2–500).')],
+        ephemeral: true,
+      });
+      return;
+    }
+    totalSlots = parsedSlots;
+  } else {
+    totalSlots = Number(draft.slotsChoice) || 100;
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+  try {
+    const created = await client.services.tourneySetup.createTournamentSuite({
+      guild: interaction.guild,
+      actorId: interaction.user.id,
+      name,
+      gameName,
+      mode: draft.mode,
+      perspective: draft.perspective,
+      totalSlots,
+      prizePool,
+      prefix,
+      instaHandle,
+    });
+    setupDrafts.delete(draftId);
+
+    const groupCount = totalSlots === null ? '1 (auto-expands every 20 teams)' : String(Math.ceil(totalSlots / 20));
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          `Tournament Created — ${created.name}`,
+          `Prefix: \`${created.prefix}\` • ID: \`${created.shortCode}\`\n` +
+            `Roles: <@&${created.ssVerifyRoleId}> → <@&${created.confirmedTeamRoleId}>\n\n` +
+            `**Public Channels (only \`queries\` unlocked initially):**\n` +
+            `<#${created.infoChannelId}> <#${created.updateChannelId}> <#${created.scheduleChannelId}> <#${created.roadmapChannelId}>\n` +
+            `<#${created.howToRegisterChannelId}> <#${created.ssVerifyChannelId}> <#${created.registerHereChannelId}>\n` +
+            `<#${created.slotManagerChannelId}> <#${created.queriesChannelId}>\n\n` +
+            `**Private (Owner/Admin only):** <#${created.confirmedTeamsChannelId}> + **${groupCount}** group channel(s).\n` +
+            `*Toggle groups public later with:* \`Tgroups public ${created.prefix}\``
+        ),
+      ],
+    });
+  } catch (err) {
+    await interaction.editReply({
+      embeds: [EmbedFactory.error('Tournament Setup Failed', err instanceof Error ? err.message : 'Unexpected setup error.')],
+    });
+  }
+}
+
+// ---- Tourney Slot Manager Buttons & Modals ----
+export async function handleTourneySlotButton(
+  interaction: ButtonInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [, action, tourneyId] = interaction.customId.split(':');
+  if (!tourneyId) return;
+
+  const tourney = await client.services.db.managedTournament.findUnique({ where: { id: tourneyId } });
+  if (!tourney) {
+    await interaction.reply({ embeds: [EmbedFactory.error('Not Found', 'This tournament no longer exists.')], ephemeral: true });
+    return;
+  }
+
+  const roles = extractRoles(interaction.member);
+  const admin = await isAdminOrOwner(
+    client,
+    interaction.guildId,
+    interaction.user.id,
+    interaction.guild.ownerId,
+    interaction.memberPermissions?.bitfield,
+    roles
+  );
+
+  // Swap Groups is strictly OWNER / ADMIN ONLY
+  if (action === 'swap') {
+    if (!admin) {
+      await interaction.reply({
+        embeds: [EmbedFactory.error('Owner / Admin Only', 'Only the **Bot Owner** or **Server Admin** can swap groups.')],
+        ephemeral: true,
+      });
+      return;
+    }
+    const modal = new ModalBuilder()
+      .setCustomId(`tslot_swap_modal:${tourney.id}`)
+      .setTitle('Swap Two Teams (Groups/Slots)');
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('team_a')
+          .setLabel('First Team Number (e.g. 1)')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('team_b')
+          .setLabel('Second Team Number (e.g. 25)')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      )
+    );
+    await interaction.showModal(modal);
+    return;
+  }
+
+  // Remaining actions require <prefix> | Confirmed Team role (or Admin/Owner)
+  if (!admin && !roles.includes(tourney.confirmedTeamRoleId)) {
+    await interaction.reply({
+      embeds: [
+        EmbedFactory.error(
+          'Role Required',
+          `You need the <@&${tourney.confirmedTeamRoleId}> role to use this option.`
+        ),
+      ],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (action === 'mygroup') {
+    const team = await client.services.db.managedTournamentTeam.findUnique({
+      where: { tourneyId_ownerId: { tourneyId: tourney.id, ownerId: interaction.user.id } },
+    });
+    if (!team) {
+      await interaction.reply({
+        embeds: [EmbedFactory.warning('No Slot Found', 'You do not have a confirmed team slot in this tournament.')],
+        ephemeral: true,
+      });
+      return;
+    }
+    const roster = team.playerIds.map((id) => `<@${id}>`).join(' ');
+    await interaction.reply({
+      embeds: [
+        EmbedFactory.info(
+          `Team #${team.teamNumber} — ${team.teamName}`,
+          `**Group:** Group ${team.groupNumber}\n**Slot:** Slot ${team.slotNumber}\n**Owner:** <@${team.ownerId}>\n**Players:** ${roster}`
+        ),
+      ],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (action === 'rename') {
+    const modal = new ModalBuilder()
+      .setCustomId(`tslot_rename_modal:${tourney.id}`)
+      .setTitle('Change Team Name');
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('new_name')
+          .setLabel('New Unique Team Name')
+          .setMaxLength(60)
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true)
+      )
+    );
+    await interaction.showModal(modal);
+    return;
+  }
+
+  if (action === 'cancel') {
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`tslot:cancel_confirm:${tourney.id}`)
+        .setLabel('Confirm Cancel (Irreversible)')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`tslot:cancel_abort:${tourney.id}`)
+        .setLabel('Keep My Slot')
+        .setStyle(ButtonStyle.Secondary)
+    );
+    await interaction.reply({
+      embeds: [
+        EmbedFactory.warning(
+          'Confirm Slot Cancellation',
+          `Are you sure you want to cancel your slot in **${tourney.name}**?\n**This action is irreversible** and frees your slot & player tags immediately.`
+        ),
+      ],
+      components: [row],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  if (action === 'cancel_abort') {
+    await interaction.update({
+      embeds: [EmbedFactory.info('Cancelled Aborted', 'Your slot is safe and unchanged.')],
+      components: [],
+    });
+    return;
+  }
+
+  if (action === 'cancel_confirm') {
+    await interaction.deferUpdate();
+    const res = await client.services.tourneySetup.cancelTeamSlot(tourney.id, interaction.user.id);
+    if (!res.ok) {
+      await interaction.editReply({
+        embeds: [EmbedFactory.error('Cancel Failed', res.reason)],
+        components: [],
+      });
+      return;
+    }
+    await client.services.tourneySetup.syncDiscordAfterCancel(interaction.guild, res.tourney, res.team);
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          'Slot Cancelled',
+          `**Team #${res.team.teamNumber} — ${res.team.teamName}** has been removed. Group ${res.team.groupNumber}, Slot ${res.team.slotNumber} is now open.`
+        ),
+      ],
+      components: [],
+    });
+  }
+}
+
+export async function handleTourneySlotModal(
+  interaction: ModalSubmitInteraction,
+  client: InfaClient
+): Promise<void> {
+  if (!interaction.guild || !interaction.guildId) return;
+  const [prefix, tourneyId] = interaction.customId.split(':');
+  if (!tourneyId) return;
+
+  if (prefix === 'tslot_rename_modal') {
+    const newName = interaction.fields.getTextInputValue('new_name').trim();
+    await interaction.deferReply({ ephemeral: true });
+    const res = await client.services.tourneySetup.renameTeam(tourneyId, interaction.user.id, newName);
+    if (!res.ok) {
+      await interaction.editReply({ embeds: [EmbedFactory.error('Rename Failed', res.reason)] });
+      return;
+    }
+    await client.services.tourneySetup.syncDiscordAfterRename(interaction.guild, res.tourney, res.team);
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          'Team Name Updated',
+          `Team #${res.team.teamNumber} is now **${res.team.teamName}** (Group ${res.team.groupNumber}, Slot ${res.team.slotNumber}).`
+        ),
+      ],
+    });
+    return;
+  }
+
+  if (prefix === 'tslot_swap_modal') {
+    const allowed = await isAdminOrOwner(
+      client,
+      interaction.guildId,
+      interaction.user.id,
+      interaction.guild.ownerId,
+      interaction.memberPermissions?.bitfield,
+      extractRoles(interaction.member)
+    );
+    if (!allowed) {
+      await interaction.reply({ embeds: [EmbedFactory.error('Owner / Admin Only', "You don't have permission to swap groups.")], ephemeral: true });
+      return;
+    }
+
+    const numA = Number(interaction.fields.getTextInputValue('team_a').trim().replace('#', ''));
+    const numB = Number(interaction.fields.getTextInputValue('team_b').trim().replace('#', ''));
+    if (!Number.isInteger(numA) || !Number.isInteger(numB) || numA < 1 || numB < 1) {
+      await interaction.reply({ embeds: [EmbedFactory.error('Invalid Numbers', 'Enter valid positive team numbers (e.g., `1` and `25`).')], ephemeral: true });
+      return;
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    const res = await client.services.tourneySetup.swapTeams(tourneyId, numA, numB);
+    if (!res.ok) {
+      await interaction.editReply({ embeds: [EmbedFactory.error('Swap Failed', res.reason)] });
+      return;
+    }
+    await client.services.tourneySetup.syncDiscordAfterSwap(interaction.guild, res.tourney, res.teamA, res.teamB);
+    await interaction.editReply({
+      embeds: [
+        EmbedFactory.success(
+          'Groups Swapped',
+          `**Team #${res.teamA.teamNumber} (${res.teamA.teamName})** → Group ${res.teamA.groupNumber}, Slot ${res.teamA.slotNumber}\n` +
+            `**Team #${res.teamB.teamNumber} (${res.teamB.teamName})** → Group ${res.teamB.groupNumber}, Slot ${res.teamB.slotNumber}`
+        ),
+      ],
+    });
+  }
+}

@@ -24,6 +24,7 @@ import { TicketService } from '../services/TicketService.js';
 import { VoiceStayService } from '../services/VoiceStayService.js';
 import { UserModPermissionService } from '../services/UserModPermissionService.js';
 import { SsChannelVerifyService } from '../services/SsChannelVerifyService.js';
+import { TourneySetupService } from '../services/TourneySetupService.js';
 import { MusicService } from '../services/MusicService.js';
 import { JobScheduler } from '../schedulers/JobScheduler.js';
 import { createOcrProvider } from '../providers/ocr/index.js';
@@ -54,6 +55,7 @@ export interface InfaServices {
   voiceStay: VoiceStayService;
   userModPerms: UserModPermissionService;
   ssChannelVerify: SsChannelVerifyService;
+  tourneySetup: TourneySetupService;
   music: MusicService;
   scheduler: JobScheduler;
   rateLimiter: SlidingWindowRateLimiter;
@@ -113,6 +115,7 @@ export class InfaClient extends Client {
       openaiApiKey: env.AI_VISION_API_KEY || env.OPENAI_API_KEY,
       geminiApiKey: env.GEMINI_API_KEY,
     });
+    const tourneySetup = new TourneySetupService(db, ssChannelVerify.extractor);
     const music = new MusicService({ ytCookie: env.YT_COOKIE });
 
     this.services = {
@@ -139,6 +142,7 @@ export class InfaClient extends Client {
       voiceStay,
       userModPerms,
       ssChannelVerify,
+      tourneySetup,
       music,
       scheduler: undefined as unknown as JobScheduler,
       rateLimiter: new SlidingWindowRateLimiter(12, 15_000),
